@@ -282,7 +282,7 @@ class QCLAnalyzerApp:
 
         # 矫正效果预估参数
         self.var_pred_side = tk.StringVar(value="上扫 ROI")
-        self.var_pred_tau = tk.StringVar(value="1.5")
+        self.var_pred_tau = tk.StringVar(value="0.35")
         self.var_pred_noise = tk.BooleanVar(value=True)
 
         # 在线更新状态

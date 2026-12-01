@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QCL 干涉与光谱信号分析工具 v1.15 | 官方网站</title>
+  <title>QCL 干涉与光谱信号分析工具 v1.16 | 官方网站</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -260,7 +260,7 @@
   <header class="hero">
     <div class="container">
       <div class="hero-top">
-        <span class="pill">当前版本：v1.15</span>
+        <span class="pill">当前版本：v1.16</span>
         <span class="pill">更新日期：2026-12-01</span>
         <span class="pill">底座要求：v1.0</span>
         <span class="pill">Windows 64-bit 绿色单文件</span>
@@ -274,8 +274,8 @@
         <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
           下载最新版底座安装包 (.exe)
         </a>
-        <a class="btn btn-secondary" href="updates/qcl_tool_v1.15.zip">
-          下载 v1.15 热更新包 (103.9 KB)
+        <a class="btn btn-secondary" href="updates/qcl_tool_v1.16.zip">
+          下载 v1.16 热更新包 (104.0 KB)
         </a>
         <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
           查看版本清单 (manifest.json)
@@ -285,7 +285,7 @@
         </a>
       </div>
       <div class="meta-strip">
-        在线热更新校验 SHA-256：<code>2dc3f062ce797e74890106578409cae864168d461dec4257bd59d205a71f46d2</code> &nbsp;|&nbsp; 共发布 <strong>16</strong> 个历史版本
+        在线热更新校验 SHA-256：<code>feee7ba8f51ea35f6a6520ed0011d1b7f110a60667369515efd75b54ba529c1d</code> &nbsp;|&nbsp; 共发布 <strong>17</strong> 个历史版本
       </div>
     </div>
   </header>
@@ -334,16 +334,32 @@
 
     <section>
       <div class="changelog-bar">
-        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.15）</h2>
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.16）</h2>
         <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
       </div>
       <div id="releaseList">
-        <article class="release-card is-latest" data-version="v1.15">
+        <article class="release-card is-latest" data-version="v1.16">
           <div class="release-head">
             <div class="release-title-wrap">
-              <span class="badge latest">v1.15</span>
-              <span class="cat">重要修复</span>
+              <span class="badge latest">v1.16</span>
+              <span class="cat">体验优化</span>
               <span class="tag-latest">当前最新版</span>
+              <h3>【矫正效果预估】默认热滞后参数校准为实测值 0.35 ms</h3>
+            </div>
+            <time class="release-date">2026-12-01</time>
+          </div>
+          <ul class="release-notes">
+            <li>将【矫正效果预估】选项卡的默认热滞后时间常数 τ_th 由 1.5 ms 校准为基于实测数据标定的 0.35 ms（与 HHL-1234 实测热滞后 0.31~0.40 ms 吻合），打开即可直接预估无需每次手改。</li>
+            <li>同步验证 v1.15 → v1.16 线上热更新一键自动重启闭环。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/app.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.15">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.15</span>
+              <span class="cat">重要修复</span>
+              
               <h3>修复单文件版在线更新后一键自动重启报 unicodedata 错误</h3>
             </div>
             <time class="release-date">2026-12-01</time>

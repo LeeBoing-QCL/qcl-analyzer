@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.15"
+APP_VERSION = "v1.16"
 APP_UPDATED_AT = "2026-12-01"
 
 
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.16",
+        date="2026-12-01",
+        category="体验优化",
+        title="【矫正效果预估】默认热滞后参数校准为实测值 0.35 ms",
+        highlights=(
+            "将【矫正效果预估】选项卡的默认热滞后时间常数 τ_th 由 1.5 ms 校准为基于实测数据标定的 0.35 ms（与 HHL-1234 实测热滞后 0.31~0.40 ms 吻合），打开即可直接预估无需每次手改。",
+            "同步验证 v1.15 → v1.16 线上热更新一键自动重启闭环。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.15",
         date="2026-12-01",
