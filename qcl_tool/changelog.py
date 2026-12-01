@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.14"
+APP_VERSION = "v1.15"
 APP_UPDATED_AT = "2026-12-01"
 
 
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.15",
+        date="2026-12-01",
+        category="重要修复",
+        title="修复单文件版在线更新后一键自动重启报 unicodedata 错误",
+        highlights=(
+            "修复 PyInstaller 6.x 单文件版（--onefile）调用自动重启时复用父进程临时解压目录、导致父进程退出删除 unicodedata.pyd 的竞态缺陷。",
+            "在 restart_application() 中彻底清理所有 _PYI_* 与 _MEIPASS* 环境变量并设置官方标志 PYINSTALLER_RESET_ENVIRONMENT=1，确保重启后的新进程使用完全独立的临时运行目录。",
+        ),
+        modules=("qcl_tool/updater.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.14",
         date="2026-12-01",

@@ -1,14 +1,28 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v1.14",
+  "version": "v1.15",
   "updated_at": "2026-12-01",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v1.14.zip",
-  "sha256": "91c425cb79b85160a64084a1c610e060e2765eef21173bc3658e853c5e52cc17",
-  "size_bytes": 105962,
+  "zip_path": "updates/qcl_tool_v1.15.zip",
+  "sha256": "2dc3f062ce797e74890106578409cae864168d461dec4257bd59d205a71f46d2",
+  "size_bytes": 106370,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v1.15",
+      "date": "2026-12-01",
+      "category": "重要修复",
+      "title": "修复单文件版在线更新后一键自动重启报 unicodedata 错误",
+      "highlights": [
+        "修复 PyInstaller 6.x 单文件版（--onefile）调用自动重启时复用父进程临时解压目录、导致父进程退出删除 unicodedata.pyd 的竞态缺陷。",
+        "在 restart_application() 中彻底清理所有 _PYI_* 与 _MEIPASS* 环境变量并设置官方标志 PYINSTALLER_RESET_ENVIRONMENT=1，确保重启后的新进程使用完全独立的临时运行目录。"
+      ],
+      "modules": [
+        "qcl_tool/updater.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v1.14",
       "date": "2026-12-01",

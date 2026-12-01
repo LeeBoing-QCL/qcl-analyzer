@@ -1,6 +1,6 @@
 # QCL 干涉与光谱信号分析工具 (`LeeBoing-QCL/qcl-analyzer`)
 
-- 当前版本：**v1.14**（更新日期：2026-12-01）
+- 当前版本：**v1.15**（更新日期：2026-12-01）
 - 官方主页：https://leeboing-qcl.github.io/qcl-analyzer/
 - 底座安装包下载：https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest
 

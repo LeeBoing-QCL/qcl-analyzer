@@ -330,12 +330,19 @@ def switch_local_version(version: Optional[str]) -> None:
 
 
 def restart_application() -> None:
-    """启动一个新的独立应用进程（清理 PyInstaller 内部环境变量防止继承旧 _MEI）。"""
+    """启动一个新的独立应用进程（彻底重置 PyInstaller 6.x _PYI_* / _MEIPASS* 环境变量防止复用旧临时目录）。"""
     env = os.environ.copy()
-    for key in ("_MEIPASS", "_MEIPASS2", "QCL_RUN_MODE", "QCL_SHELL_VERSION"):
-        env.pop(key, None)
+    for key in list(env.keys()):
+        if (
+            key.startswith("_PYI_")
+            or key.startswith("_MEIPASS")
+            or key in ("QCL_RUN_MODE", "QCL_SHELL_VERSION")
+        ):
+            env.pop(key, None)
 
     if getattr(sys, "frozen", False):
+        # PyInstaller 6.x 官方重启标志：强制为子进程重新解压独立的 Temp\_MEI 目录
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
         cmd = [sys.executable]
     else:
         launcher_py = Path(__file__).resolve().parent / "launcher.py"
