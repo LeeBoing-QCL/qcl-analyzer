@@ -1,0 +1,218 @@
+{
+  "name": "QCL 干涉与光谱信号分析工具",
+  "version": "v1.13",
+  "updated_at": "2026-12-01",
+  "min_shell_version": "1.0",
+  "zip_path": "updates/qcl_tool_v1.13.zip",
+  "sha256": "61ab52c19e41fbe0eb18a09cc5e7fe4958b934e0681504b77ec841104b7f19fb",
+  "size_bytes": 105558,
+  "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
+  "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
+  "changelog": [
+    {
+      "version": "v1.13",
+      "date": "2026-12-01",
+      "category": "架构升级",
+      "title": "上线外壳热更新架构、在线检查更新与产品官网发布体系",
+      "highlights": [
+        "新增外壳启动器 launcher.py 实现“底座运行壳 + 30 KB 轻量热更新包”分离，后续常规更新无需重新打包 80 MB .exe，并内置启动失败自动回退防变砖机制。",
+        "新增联网更新模块 updater.py（支持 GitHub Pages / jsDelivr / Raw 多线路自动回退、SHA-256 完整性校验、离线静默跳过与一键重启生效）。",
+        "升级【版本更新说明】选项卡：新增运行模式显示、【检查在线更新】、【本地版本切换】与【访问官网】按钮，启动后后台静默检测新版本。",
+        "新增一键发布脚本 publish_release.py 与独立官网仓库 qcl-analyzer-site（自动生成 30 KB 更新包、manifest.json 与产品官网页 index.html）。"
+      ],
+      "modules": [
+        "qcl_tool/launcher.py",
+        "qcl_tool/updater.py",
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py",
+        "qcl_tool/publish_release.py",
+        "QCL信号分析工具.spec"
+      ]
+    },
+    {
+      "version": "v1.12",
+      "date": "2026-12-01",
+      "category": "功能增强",
+      "title": "【非线性校正】新增 SNAPID 学习率 η1/η2/η3 可调参数",
+      "highlights": [
+        "在【非线性校正 (PI-SNAPID)】选项卡新增学习率 η1(P)、η2(I)、η3(D) 输入框（默认 0.08 / 0.95 / 0.01）及【恢复默认参数】按钮，并与增益 K 独立成行，界面布局更清晰。",
+        "点击【3.SNAPID 迭代 u(n+1)】时校验并实时传入当前界面设置的 (η1, η2, η3)，左侧运行日志同步记录每轮实际使用的 K 与 η 参数便于实验复现。"
+      ],
+      "modules": [
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
+    {
+      "version": "v1.11",
+      "date": "2026-11-30",
+      "category": "功能新增",
+      "title": "新增【版本更新说明】选项卡与版本号溯源机制",
+      "highlights": [
+        "主窗口标题栏及启动日志显示当前版本号与更新日期，便于确认工具是否已更新至最新版。",
+        "新增【版本更新说明】选项卡，支持左侧按版本号快速索引溯源、右侧查看详细变更条目与涉及模块，以及复制与导出完整 .txt 更新日志。",
+        "建立统一版本清单 changelog.py，后续每次改动同步递增版本号并记录变更明细。"
+      ],
+      "modules": [
+        "qcl_tool/changelog.py",
+        "qcl_tool/app.py",
+        "QCL信号分析工具.spec"
+      ]
+    },
+    {
+      "version": "v1.10",
+      "date": "2026-11-30",
+      "category": "重要修复",
+      "title": "修复 DG900 任意波 16 位整数溢出与 CH2 偏置削平",
+      "highlights": [
+        "修复 RIGOL DG900 读取非归零 y[V] 时发生的 16 位有符号整数溢出回绕问题：导出 .csv 的 y[V] 严格按 AMP 归零居中（如 -0.075 ~ +0.075 V），与官方示例 333.csv 完全一致。",
+        "预插值 u1 与矫正效果预估前，自动将 CH2 实测峰谷线性归一化映射至 [u_min, u_max]，消除实测偏置导致的波形底端削平。",
+        "兼容读取示波器超量程含 nan 的 CSV 数据文件（自动线性插值修补并在日志提示）。"
+      ],
+      "modules": [
+        "qcl_tool/nonlinearity.py",
+        "qcl_tool/signal_processing.py"
+      ]
+    },
+    {
+      "version": "v1.9",
+      "date": "2026-11-30",
+      "category": "问题修复",
+      "title": "修复泰克多通道 ALL.csv 采样率表头识别",
+      "highlights": [
+        "修复泰克 DPO 示波器多通道导出 ALL.csv 表头行尾多余逗号（如 Sample Interval,1.00E-06,）导致无法自动识别采样率的问题。",
+        "优化 header_meta 清洗逻辑，去除行尾空逗号字段。"
+      ],
+      "modules": [
+        "qcl_tool/signal_processing.py"
+      ]
+    },
+    {
+      "version": "v1.8",
+      "date": "2026-11-30",
+      "category": "架构与打包",
+      "title": "替换为 SciPy SOS 滤波并打包独立单文件 .exe",
+      "highlights": [
+        "底层零相位滤波由 Numba 替换为 scipy.signal.sosfiltfilt（C 扩展加速，与 MATLAB 对拍偏差低至 2.6×10⁻¹¹ V），彻底解决打包体积与缓存问题。",
+        "适配 PyInstaller sys._MEIPASS 图标路径及跨电脑默认文件浏览目录回退逻辑。",
+        "打包生成独立绿色单文件 QCL信号分析工具.exe（约 79.5 MB），免装 Python 环境即开即用。"
+      ],
+      "modules": [
+        "qcl_tool/signal_processing.py",
+        "qcl_tool/app.py",
+        "QCL信号分析工具.spec"
+      ]
+    },
+    {
+      "version": "v1.7",
+      "date": "2026-11-27",
+      "category": "功能新增",
+      "title": "新增【矫正效果预估】四联对比选项卡",
+      "highlights": [
+        "新增【矫正效果预估】选项卡，基于当前实测 ν(u) 响应、实测底噪及可调热滞后假设 τ_th，在未接入激光器前预测预失真波形的校正效果。",
+        "提供校正前 vs 校正后四联对比图：拍频频谱与 FWHM、瞬时拍频曲线、光频线性度残差、上下扫非线性度 NL% 柱状汇总。"
+      ],
+      "modules": [
+        "qcl_tool/nonlinearity.py",
+        "qcl_tool/app.py"
+      ]
+    },
+    {
+      "version": "v1.6",
+      "date": "2026-11-27",
+      "category": "功能增强",
+      "title": "频谱图新增 Top-5 独立谱峰自动标注",
+      "highlights": [
+        "在【原始波形与频谱】、【高通滤波】、【带通滤波】三个频谱子图中自动检测并标注最小频率间隔 500 Hz 的 Top-5 最强独立谱峰。",
+        "右上角新增谱峰频率与幅值参数框，并在左侧运行日志同步输出 Top-5 谱峰汇总。"
+      ],
+      "modules": [
+        "qcl_tool/signal_processing.py",
+        "qcl_tool/app.py"
+      ]
+    },
+    {
+      "version": "v1.5",
+      "date": "2026-11-27",
+      "category": "功能新增",
+      "title": "新增独立【带通滤波】选项卡",
+      "highlights": [
+        "新增独立的【带通滤波】选项卡，支持带通上下限频率与阶数调节、全局截取点数同步联动，以及单独导出带通数据 .csv 和图像 .png。",
+        "与【希尔伯特相位】页的带通上下限参数双向联动同步。"
+      ],
+      "modules": [
+        "qcl_tool/signal_processing.py",
+        "qcl_tool/app.py"
+      ]
+    },
+    {
+      "version": "v1.4",
+      "date": "2026-11-27",
+      "category": "格式修正",
+      "title": "修正 DG900 导出 CSV 表头 PERIOD 字段",
+      "highlights": [
+        "将 DG900 导出 CSV 表头的 PERIOD 固定为与官方示例 333.csv 一致的 PERIOD:1.00E-3 S,，确保 RIGOL 信号源正确解析波形周期参数。"
+      ],
+      "modules": [
+        "qcl_tool/nonlinearity.py"
+      ]
+    },
+    {
+      "version": "v1.3",
+      "date": "2026-11-27",
+      "category": "格式优化",
+      "title": "精简并固定 RIGOL DG900 单文件导出格式",
+      "highlights": [
+        "精简导出流程，取消 .RAF 与 _tv.csv 冗余文件，仅输出可直接导入 DG900 的单个 .csv。",
+        "固定任意波点数 DOTS:5000 及 AFG Frequency:50000.000000，界面同步提示固定参数避免误设。"
+      ],
+      "modules": [
+        "qcl_tool/nonlinearity.py",
+        "qcl_tool/app.py"
+      ]
+    },
+    {
+      "version": "v1.2",
+      "date": "2026-11-27",
+      "category": "核心功能",
+      "title": "新增【非线性校正 (PI-SNAPID)】与瞬时拍频视图",
+      "highlights": [
+        "升级【希尔伯特相位】选项卡：新增 带通后信号 输入源及 瞬时拍频 f_b(t) 视图切换。",
+        "基于 Hao et al. (JLT 2025) 实现 PI-SNAPID 扫频非线性校正闭环：支持同步 CH2 精确切分、上下扫 80% ROI 提取、预插值 u1、SNAPID 迭代 u(n+1)、安全电压硬限幅与 DG900 波形导出。"
+      ],
+      "modules": [
+        "qcl_tool/nonlinearity.py",
+        "qcl_tool/signal_processing.py",
+        "qcl_tool/app.py"
+      ]
+    },
+    {
+      "version": "v1.1",
+      "date": "2026-11-27",
+      "category": "体验优化",
+      "title": "定制应用图标与桌面无黑框快捷方式",
+      "highlights": [
+        "生成多分辨率专属应用图标 app.ico（16~256 px），绑定至主窗口与 Windows 任务栏。",
+        "在桌面创建基于 pythonw.exe 的无控制台黑框直启快捷方式 QCL信号分析工具.lnk。"
+      ],
+      "modules": [
+        "qcl_tool/app.ico",
+        "qcl_tool/app.py"
+      ]
+    },
+    {
+      "version": "v1.0",
+      "date": "2026-11-27",
+      "category": "初版发布",
+      "title": "QCL 信号分析桌面工具初版上线",
+      "highlights": [
+        "完整复刻 MATLAB pic.m 信号分析流程并升级为交互式桌面 GUI。",
+        "左侧支持泰克示波器/单列 CSV 表头自动识别与全局截取点数联动；右侧提供【原始波形与频谱】、【低通滤波】、【高通滤波】、【希尔伯特相位】四页签，支持缩放拖拽及自定义路径保存 .csv/.png。"
+      ],
+      "modules": [
+        "qcl_tool/signal_processing.py",
+        "qcl_tool/app.py"
+      ]
+    }
+  ]
+}

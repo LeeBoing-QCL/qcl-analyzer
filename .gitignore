@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+*.exe
+*.csv
+*.pdf
+*.png
+_pyinstaller_build/
+dist/
+build/

@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QCL 干涉与光谱信号分析工具 v1.13 | 官方网站</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --primary: #1d4ed8;
+      --primary-dark: #1e3a8a;
+      --accent: #0284c7;
+      --teal: #0d9488;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.65;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+    .hero {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 58%, #0369a1 100%);
+      color: #ffffff;
+      padding: 56px 0 48px;
+      border-bottom: 4px solid #38bdf8;
+    }
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #f8fafc;
+    }
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: clamp(26px, 4vw, 38px);
+      letter-spacing: 0.4px;
+    }
+    .hero p.subtitle {
+      margin: 0 0 26px;
+      max-width: 780px;
+      color: #e2e8f0;
+      font-size: 16px;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 15px;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: #38bdf8;
+      color: #082f49;
+      box-shadow: 0 8px 20px rgba(56, 189, 248, 0.28);
+    }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+    }
+    .meta-strip {
+      margin-top: 18px;
+      font-size: 13px;
+      color: #cbd5e1;
+      word-break: break-all;
+    }
+    .meta-strip code {
+      background: rgba(15, 23, 42, 0.45);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #e0f2fe;
+    }
+    section { padding: 40px 0 12px; }
+    .section-title {
+      margin: 0 0 18px;
+      font-size: 22px;
+      color: #0f172a;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .section-title::before {
+      content: "";
+      width: 5px;
+      height: 22px;
+      border-radius: 3px;
+      background: var(--primary);
+      display: inline-block;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+    }
+    .feat-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 18px 20px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .feat-card h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      color: var(--primary-dark);
+    }
+    .feat-card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .guide-box {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-left: 5px solid var(--teal);
+      border-radius: 12px;
+      padding: 20px 24px;
+    }
+    .guide-box ol { margin: 8px 0 0; padding-left: 20px; }
+    .guide-box li { margin-bottom: 6px; font-size: 14.5px; }
+    .changelog-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .search-input {
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      font-size: 14px;
+      min-width: 240px;
+      background: #fff;
+    }
+    .release-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 18px 22px;
+      margin-bottom: 14px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+    }
+    .release-card.is-latest {
+      border-color: #38bdf8;
+      box-shadow: 0 4px 16px rgba(2, 132, 199, 0.10);
+    }
+    .release-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .release-title-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .release-title-wrap h3 {
+      margin: 0;
+      font-size: 16px;
+      color: #0f172a;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 13px;
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .badge.latest {
+      background: #0284c7;
+      color: #ffffff;
+    }
+    .cat {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }
+    .tag-latest {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #ecfeff;
+      color: #0e7490;
+      border: 1px solid #a5f3fc;
+      font-weight: 600;
+    }
+    .release-date {
+      font-size: 13px;
+      color: #64748b;
+      font-family: Consolas, monospace;
+    }
+    .release-notes {
+      margin: 6px 0 10px;
+      padding-left: 20px;
+      font-size: 14px;
+      color: #334155;
+    }
+    .release-modules {
+      font-size: 12.5px;
+      color: #64748b;
+    }
+    .release-modules code {
+      background: #f1f5f9;
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #334155;
+    }
+    footer {
+      margin-top: 40px;
+      padding: 24px 0 36px;
+      border-top: 1px solid var(--line);
+      text-align: center;
+      font-size: 13px;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <div class="hero-top">
+        <span class="pill">当前版本：v1.13</span>
+        <span class="pill">更新日期：2026-12-01</span>
+        <span class="pill">底座要求：v1.0</span>
+        <span class="pill">Windows 64-bit 绿色单文件</span>
+      </div>
+      <h1>QCL 干涉与光谱信号分析工具</h1>
+      <p class="subtitle">
+        面向中红外量子级联激光器（QCL）FMCW 气体传感与马赫-曾德尔干涉测量的专业桌面分析软件。
+        支持示波器数据精准零相位滤波、Top-5 谱峰识别、希尔伯特瞬时拍频解调、PI-SNAPID 扫频非线性校正与 DG900 任意波生成，并支持轻量在线热更新。
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
+          下载最新版底座安装包 (.exe)
+        </a>
+        <a class="btn btn-secondary" href="updates/qcl_tool_v1.13.zip">
+          下载 v1.13 热更新包 (103.1 KB)
+        </a>
+        <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
+          查看版本清单 (manifest.json)
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/LeeBoing-QCL/qcl-analyzer" target="_blank" rel="noopener">
+          GitHub 仓库
+        </a>
+      </div>
+      <div class="meta-strip">
+        在线热更新校验 SHA-256：<code>61ab52c19e41fbe0eb18a09cc5e7fe4958b934e0681504b77ec841104b7f19fb</code> &nbsp;|&nbsp; 共发布 <strong>14</strong> 个历史版本
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section>
+      <h2 class="section-title">核心功能特性</h2>
+      <div class="grid-3">
+        <div class="feat-card">
+          <h3>零相位精确滤波与谱峰标注</h3>
+          <p>内置 SciPy Butterworth SOS 零相位低通、高通、带通滤波（与 MATLAB 对拍精度 2.6×10⁻¹¹ V），自动标注最小间隔 500 Hz 的 Top-5 独立谱峰。</p>
+        </div>
+        <div class="feat-card">
+          <h3>希尔伯特相位与瞬时拍频</h3>
+          <p>一键提取包裹/解包裹/Unramp 相位与 0.5 ms 平滑瞬时拍频 f_b(t)，精准定位扫频折返与局部非线性波动。</p>
+        </div>
+        <div class="feat-card">
+          <h3>PI-SNAPID 扫频非线性校正</h3>
+          <p>完整复现 Hao et al. (JLT 2025) 闭环算法：同步 CH2 切周期、80% ROI 误差提取、预插值 u1 与可调增益/学习率 SNAPID 迭代。</p>
+        </div>
+        <div class="feat-card">
+          <h3>RIGOL DG900 安全直出</h3>
+          <p>内置 1.19~1.34 V 硬件安全限幅保护与 AMP 归零居中编码，杜绝信号源 16 位整数溢出，导出即可直接导入。</p>
+        </div>
+        <div class="feat-card">
+          <h3>矫正效果离线预估</h3>
+          <p>基于实测 ν(u) 响应、底噪与可调热滞后时间常数 τ_th，在接入激光器前预测预失真后的拍频谱峰与 NL% 收敛效果。</p>
+        </div>
+        <div class="feat-card">
+          <h3>免重打包热更新与版本溯源</h3>
+          <p>首次安装底座壳后，后续更新仅需在线拉取 ~30 KB 补丁并做 SHA-256 校验，支持后台静默检测、断网离线使用与任意历史版本回退。</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="section-title">使用与升级说明</h2>
+      <div class="guide-box">
+        <ol>
+          <li><strong>首次使用：</strong>点击上方蓝色按钮下载底座安装包（<code>QCL信号分析工具.exe</code>），无需安装 Python 环境，双击即可运行（若 Windows SmartScreen 首次提示未签名软件，点“更多信息 → 仍要运行”一次即可）。</li>
+          <li><strong>在线更新：</strong>软件启动后会自动后台检查本官网最新版本；也可随时进入软件 <strong>【版本更新说明】</strong> 选项卡点击 <strong>【检查在线更新】</strong>，约 30 KB 补丁秒级下载并自动重启生效。</li>
+          <li><strong>安全与回退：</strong>所有补丁强制通过 <code>SHA-256</code> 校验与解压完整性检查；若极端情况异常会自动回退底座壳，也可在软件内点击 <strong>【本地版本切换】</strong> 一键回退到任意缓存版本。</li>
+        </ol>
+      </div>
+    </section>
+
+    <section>
+      <div class="changelog-bar">
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.13）</h2>
+        <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
+      </div>
+      <div id="releaseList">
+        <article class="release-card is-latest" data-version="v1.13">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge latest">v1.13</span>
+              <span class="cat">架构升级</span>
+              <span class="tag-latest">当前最新版</span>
+              <h3>上线外壳热更新架构、在线检查更新与产品官网发布体系</h3>
+            </div>
+            <time class="release-date">2026-12-01</time>
+          </div>
+          <ul class="release-notes">
+            <li>新增外壳启动器 launcher.py 实现“底座运行壳 + 30 KB 轻量热更新包”分离，后续常规更新无需重新打包 80 MB .exe，并内置启动失败自动回退防变砖机制。</li>
+            <li>新增联网更新模块 updater.py（支持 GitHub Pages / jsDelivr / Raw 多线路自动回退、SHA-256 完整性校验、离线静默跳过与一键重启生效）。</li>
+            <li>升级【版本更新说明】选项卡：新增运行模式显示、【检查在线更新】、【本地版本切换】与【访问官网】按钮，启动后后台静默检测新版本。</li>
+            <li>新增一键发布脚本 publish_release.py 与独立官网仓库 qcl-analyzer-site（自动生成 30 KB 更新包、manifest.json 与产品官网页 index.html）。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/launcher.py, qcl_tool/updater.py, qcl_tool/app.py, qcl_tool/changelog.py, qcl_tool/publish_release.py, QCL信号分析工具.spec</code></div>
+        </article>
+        <article class="release-card" data-version="v1.12">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.12</span>
+              <span class="cat">功能增强</span>
+              
+              <h3>【非线性校正】新增 SNAPID 学习率 η1/η2/η3 可调参数</h3>
+            </div>
+            <time class="release-date">2026-12-01</time>
+          </div>
+          <ul class="release-notes">
+            <li>在【非线性校正 (PI-SNAPID)】选项卡新增学习率 η1(P)、η2(I)、η3(D) 输入框（默认 0.08 / 0.95 / 0.01）及【恢复默认参数】按钮，并与增益 K 独立成行，界面布局更清晰。</li>
+            <li>点击【3.SNAPID 迭代 u(n+1)】时校验并实时传入当前界面设置的 (η1, η2, η3)，左侧运行日志同步记录每轮实际使用的 K 与 η 参数便于实验复现。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/app.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.11">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.11</span>
+              <span class="cat">功能新增</span>
+              
+              <h3>新增【版本更新说明】选项卡与版本号溯源机制</h3>
+            </div>
+            <time class="release-date">2026-11-30</time>
+          </div>
+          <ul class="release-notes">
+            <li>主窗口标题栏及启动日志显示当前版本号与更新日期，便于确认工具是否已更新至最新版。</li>
+            <li>新增【版本更新说明】选项卡，支持左侧按版本号快速索引溯源、右侧查看详细变更条目与涉及模块，以及复制与导出完整 .txt 更新日志。</li>
+            <li>建立统一版本清单 changelog.py，后续每次改动同步递增版本号并记录变更明细。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/changelog.py, qcl_tool/app.py, QCL信号分析工具.spec</code></div>
+        </article>
+        <article class="release-card" data-version="v1.10">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.10</span>
+              <span class="cat">重要修复</span>
+              
+              <h3>修复 DG900 任意波 16 位整数溢出与 CH2 偏置削平</h3>
+            </div>
+            <time class="release-date">2026-11-30</time>
+          </div>
+          <ul class="release-notes">
+            <li>修复 RIGOL DG900 读取非归零 y[V] 时发生的 16 位有符号整数溢出回绕问题：导出 .csv 的 y[V] 严格按 AMP 归零居中（如 -0.075 ~ +0.075 V），与官方示例 333.csv 完全一致。</li>
+            <li>预插值 u1 与矫正效果预估前，自动将 CH2 实测峰谷线性归一化映射至 [u_min, u_max]，消除实测偏置导致的波形底端削平。</li>
+            <li>兼容读取示波器超量程含 nan 的 CSV 数据文件（自动线性插值修补并在日志提示）。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/nonlinearity.py, qcl_tool/signal_processing.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.9">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.9</span>
+              <span class="cat">问题修复</span>
+              
+              <h3>修复泰克多通道 ALL.csv 采样率表头识别</h3>
+            </div>
+            <time class="release-date">2026-11-30</time>
+          </div>
+          <ul class="release-notes">
+            <li>修复泰克 DPO 示波器多通道导出 ALL.csv 表头行尾多余逗号（如 Sample Interval,1.00E-06,）导致无法自动识别采样率的问题。</li>
+            <li>优化 header_meta 清洗逻辑，去除行尾空逗号字段。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.8">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.8</span>
+              <span class="cat">架构与打包</span>
+              
+              <h3>替换为 SciPy SOS 滤波并打包独立单文件 .exe</h3>
+            </div>
+            <time class="release-date">2026-11-30</time>
+          </div>
+          <ul class="release-notes">
+            <li>底层零相位滤波由 Numba 替换为 scipy.signal.sosfiltfilt（C 扩展加速，与 MATLAB 对拍偏差低至 2.6×10⁻¹¹ V），彻底解决打包体积与缓存问题。</li>
+            <li>适配 PyInstaller sys._MEIPASS 图标路径及跨电脑默认文件浏览目录回退逻辑。</li>
+            <li>打包生成独立绿色单文件 QCL信号分析工具.exe（约 79.5 MB），免装 Python 环境即开即用。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py, qcl_tool/app.py, QCL信号分析工具.spec</code></div>
+        </article>
+        <article class="release-card" data-version="v1.7">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.7</span>
+              <span class="cat">功能新增</span>
+              
+              <h3>新增【矫正效果预估】四联对比选项卡</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>新增【矫正效果预估】选项卡，基于当前实测 ν(u) 响应、实测底噪及可调热滞后假设 τ_th，在未接入激光器前预测预失真波形的校正效果。</li>
+            <li>提供校正前 vs 校正后四联对比图：拍频频谱与 FWHM、瞬时拍频曲线、光频线性度残差、上下扫非线性度 NL% 柱状汇总。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/nonlinearity.py, qcl_tool/app.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.6">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.6</span>
+              <span class="cat">功能增强</span>
+              
+              <h3>频谱图新增 Top-5 独立谱峰自动标注</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>在【原始波形与频谱】、【高通滤波】、【带通滤波】三个频谱子图中自动检测并标注最小频率间隔 500 Hz 的 Top-5 最强独立谱峰。</li>
+            <li>右上角新增谱峰频率与幅值参数框，并在左侧运行日志同步输出 Top-5 谱峰汇总。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py, qcl_tool/app.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.5">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.5</span>
+              <span class="cat">功能新增</span>
+              
+              <h3>新增独立【带通滤波】选项卡</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>新增独立的【带通滤波】选项卡，支持带通上下限频率与阶数调节、全局截取点数同步联动，以及单独导出带通数据 .csv 和图像 .png。</li>
+            <li>与【希尔伯特相位】页的带通上下限参数双向联动同步。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py, qcl_tool/app.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.4">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.4</span>
+              <span class="cat">格式修正</span>
+              
+              <h3>修正 DG900 导出 CSV 表头 PERIOD 字段</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>将 DG900 导出 CSV 表头的 PERIOD 固定为与官方示例 333.csv 一致的 PERIOD:1.00E-3 S,，确保 RIGOL 信号源正确解析波形周期参数。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/nonlinearity.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.3">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.3</span>
+              <span class="cat">格式优化</span>
+              
+              <h3>精简并固定 RIGOL DG900 单文件导出格式</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>精简导出流程，取消 .RAF 与 _tv.csv 冗余文件，仅输出可直接导入 DG900 的单个 .csv。</li>
+            <li>固定任意波点数 DOTS:5000 及 AFG Frequency:50000.000000，界面同步提示固定参数避免误设。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/nonlinearity.py, qcl_tool/app.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.2">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.2</span>
+              <span class="cat">核心功能</span>
+              
+              <h3>新增【非线性校正 (PI-SNAPID)】与瞬时拍频视图</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>升级【希尔伯特相位】选项卡：新增 带通后信号 输入源及 瞬时拍频 f_b(t) 视图切换。</li>
+            <li>基于 Hao et al. (JLT 2025) 实现 PI-SNAPID 扫频非线性校正闭环：支持同步 CH2 精确切分、上下扫 80% ROI 提取、预插值 u1、SNAPID 迭代 u(n+1)、安全电压硬限幅与 DG900 波形导出。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/nonlinearity.py, qcl_tool/signal_processing.py, qcl_tool/app.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.1">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.1</span>
+              <span class="cat">体验优化</span>
+              
+              <h3>定制应用图标与桌面无黑框快捷方式</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>生成多分辨率专属应用图标 app.ico（16~256 px），绑定至主窗口与 Windows 任务栏。</li>
+            <li>在桌面创建基于 pythonw.exe 的无控制台黑框直启快捷方式 QCL信号分析工具.lnk。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/app.ico, qcl_tool/app.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.0">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.0</span>
+              <span class="cat">初版发布</span>
+              
+              <h3>QCL 信号分析桌面工具初版上线</h3>
+            </div>
+            <time class="release-date">2026-11-27</time>
+          </div>
+          <ul class="release-notes">
+            <li>完整复刻 MATLAB pic.m 信号分析流程并升级为交互式桌面 GUI。</li>
+            <li>左侧支持泰克示波器/单列 CSV 表头自动识别与全局截取点数联动；右侧提供【原始波形与频谱】、【低通滤波】、【高通滤波】、【希尔伯特相位】四页签，支持缩放拖拽及自定义路径保存 .csv/.png。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py, qcl_tool/app.py</code></div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      QCL 干涉与光谱信号分析工具 &copy; 2026 LeeBoing-QCL &nbsp;|&nbsp;
+      官网：<a href="https://leeboing-qcl.github.io/qcl-analyzer/" target="_blank" rel="noopener">https://leeboing-qcl.github.io/qcl-analyzer/</a>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const input = document.getElementById("verFilter");
+      const cards = Array.from(document.querySelectorAll("#releaseList .release-card"));
+      if (!input) return;
+      input.addEventListener("input", function () {
+        const q = input.value.trim().toLowerCase();
+        cards.forEach((card) => {
+          const hit = !q || card.innerText.toLowerCase().includes(q);
+          card.style.display = hit ? "" : "none";
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

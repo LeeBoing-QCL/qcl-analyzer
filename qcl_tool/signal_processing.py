@@ -1,0 +1,679 @@
+# -*- coding: utf-8 -*-
+"""QCL 信号处理核心模块（完全对齐 pic.m 算法）。
+
+功能：
+1. CSV 读取（自动识别 Tektronix 示波器表头与单列无表头数据，提取采样率、点数、时间窗口）
+2. 巴特沃斯 SOS 滤波器设计与零相位 filtfilt（SciPy C 扩展加速，含纯 Python 兜底）
+3. 加长边界缓冲的零相位低通/高通滤波、单边 FFT 频谱与 Vpp 峰峰值统计
+4. 希尔伯特变换、包裹/解包裹相位、最小二乘 Unramp 与非线性度计算
+5. 单列 CSV 导出
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+try:
+    from scipy.signal import sosfiltfilt as _scipy_sosfiltfilt
+except Exception:  # pragma: no cover - fallback when scipy is unavailable
+    _scipy_sosfiltfilt = None
+
+
+@dataclass
+class LoadedSignal:
+    """加载后的信号及表头元数据。"""
+
+    filepath: str
+    data: np.ndarray
+    n_total: int
+    has_header: bool
+    fs_detected: Optional[float] = None
+    sample_interval: Optional[float] = None
+    horizontal_scale: Optional[float] = None
+    time_window_s: Optional[float] = None
+    header_meta: Dict[str, str] = field(default_factory=dict)
+    channel_name: str = "CH1"
+    ch2_data: Optional[np.ndarray] = None
+    ch2_name: str = ""
+
+
+@dataclass
+class FilterResult:
+    """滤波结果、频谱及统计量。"""
+
+    btype: str
+    fc: float
+    order: int
+    t: np.ndarray
+    signal: np.ndarray
+    f: np.ndarray
+    p1: np.ndarray
+    warning_msg: str = ""
+    vpp: Optional[float] = None
+    vmax: Optional[float] = None
+    vmin: Optional[float] = None
+    t_max: Optional[float] = None
+    t_min: Optional[float] = None
+
+
+@dataclass
+class HilbertResult:
+    """希尔伯特相位解调与非线性度结果。"""
+
+    source_label: str
+    t: np.ndarray
+    sig_in: np.ndarray
+    phi_wrap: np.ndarray
+    phi_unwrap: np.ndarray
+    phi_ramp: np.ndarray
+    phi_unramp: np.ndarray
+    nonlinearity: float
+
+
+def _is_float_row(parts: list[str]) -> bool:
+    """判断逗号分隔的文本行是否为纯数值数据行。"""
+    cleaned = [p.strip() for p in parts if p.strip() != ""]
+    if not cleaned:
+        return False
+    try:
+        for item in cleaned:
+            float(item)
+        return True
+    except ValueError:
+        return False
+
+
+def _try_parse_float(value: str) -> Optional[float]:
+    try:
+        first_token = value.split(",")[0].strip()
+        return float(first_token)
+    except Exception:
+        return None
+
+
+def load_csv_signal(filepath: str) -> LoadedSignal:
+    """读取示波器带表头 CSV 或单列无表头 CSV。
+
+    兼容：
+    - Tektronix DPO3052 导出 CSV（含 Sample Interval / Record Length / Horizontal Scale / TIME,CH1）
+    - pic.m 使用的单列无表头数据 CSV（如 `仅数据/*.csv`）
+    - 通用两列（时间, 电压）无表头 CSV
+    """
+    path = Path(filepath)
+    if not path.is_file():
+        raise FileNotFoundError(f"找不到数据文件: {filepath}")
+
+    header_meta: Dict[str, str] = {}
+    data_start_line = 0
+    has_header = False
+    channel_name = "CH1"
+    ch2_name = ""
+    seen_time_header = False
+
+    with path.open("r", encoding="utf-8", errors="replace") as fp:
+        for idx in range(80):
+            raw_line = fp.readline()
+            if not raw_line:
+                break
+            line = raw_line.strip()
+            if not line:
+                continue
+
+            parts = [p.strip() for p in line.split(",")]
+            first_upper = parts[0].upper()
+
+            if first_upper == "TIME":
+                has_header = True
+                seen_time_header = True
+                if len(parts) >= 2 and parts[1]:
+                    channel_name = parts[1]
+                if len(parts) >= 3 and parts[2]:
+                    ch2_name = parts[2]
+                data_start_line = idx + 1
+                break
+
+            if _is_float_row(parts):
+                data_start_line = idx
+                break
+
+            # 记录关键表头字段（过滤多通道导出行尾多余逗号）
+            has_header = True
+            if len(parts) >= 2 and parts[0]:
+                key = parts[0]
+                non_empty = [p.strip() for p in parts[1:] if p.strip() != ""]
+                if non_empty:
+                    header_meta[key] = ",".join(non_empty)
+
+    df = pd.read_csv(
+        path,
+        skiprows=data_start_line,
+        header=None,
+        engine="c",
+    )
+    if df.empty:
+        raise ValueError(f"文件中没有读取到数值数据: {filepath}")
+
+    def _to_clean_float_array(series: pd.Series) -> np.ndarray:
+        s = pd.to_numeric(series, errors="coerce")
+        if s.isna().any():
+            s = s.interpolate(method="linear", limit_direction="both").fillna(0.0)
+        return s.to_numpy(dtype=np.float64, copy=True)
+
+    # 提取通道数据（支持单列、两列 TIME+CH1、三列 TIME+CH1+CH2）
+    ch2_col = None
+    if df.shape[1] >= 3:
+        t_col = _to_clean_float_array(df.iloc[:, 0])
+        v_col = _to_clean_float_array(df.iloc[:, 1])
+        ch2_col = _to_clean_float_array(df.iloc[:, 2])
+        if not ch2_name:
+            ch2_name = "CH2"
+    elif df.shape[1] == 2:
+        t_col = _to_clean_float_array(df.iloc[:, 0])
+        v_col = _to_clean_float_array(df.iloc[:, 1])
+    else:
+        t_col = None
+        v_col = _to_clean_float_array(df.iloc[:, 0])
+
+    n_total = int(v_col.shape[0])
+
+    # 解析采样间隔与采样率
+    sample_interval = None
+    if "Sample Interval" in header_meta:
+        sample_interval = _try_parse_float(header_meta["Sample Interval"])
+
+    if sample_interval is None and t_col is not None and len(t_col) >= 2:
+        dt = float(t_col[1] - t_col[0])
+        if dt > 0:
+            sample_interval = dt
+
+    if sample_interval and sample_interval > 0:
+        fs_raw = 1.0 / sample_interval
+        fs_detected = float(f"{fs_raw:.12g}")
+    else:
+        fs_detected = None
+
+    horizontal_scale = None
+    if "Horizontal Scale" in header_meta:
+        horizontal_scale = _try_parse_float(header_meta["Horizontal Scale"])
+
+    # 时间窗口：优先使用 n_total * sample_interval，其次回退 Horizontal Scale * 10
+    time_window_s = None
+    if sample_interval and sample_interval > 0:
+        time_window_s = n_total * sample_interval
+    elif horizontal_scale and horizontal_scale > 0:
+        time_window_s = horizontal_scale * 10.0
+
+    # 如果不是 Tektronix 表头但检测到两列数值，仍标记无示波器表头
+    if not seen_time_header and not header_meta:
+        has_header = False
+
+    return LoadedSignal(
+        filepath=str(path),
+        data=v_col,
+        n_total=n_total,
+        has_header=has_header,
+        fs_detected=fs_detected,
+        sample_interval=sample_interval,
+        horizontal_scale=horizontal_scale,
+        time_window_s=time_window_s,
+        header_meta=header_meta,
+        channel_name=channel_name,
+        ch2_data=ch2_col,
+        ch2_name=ch2_name,
+    )
+
+
+def design_butter_sos(order: int, fc: float, fs: float, btype: str = "low") -> np.ndarray:
+    """设计数字巴特沃斯二阶节（SOS）滤波器，完全等价于 MATLAB butter + zp2sos。"""
+    if order < 1:
+        raise ValueError("滤波器阶数必须 >= 1")
+    if fs <= 0:
+        raise ValueError("采样率 fs 必须 > 0")
+    if fc <= 0 or fc >= fs / 2.0:
+        raise ValueError(f"截止频率 fc={fc} Hz 必须在 (0, {fs/2.0:g}) Hz 范围内")
+    if btype not in ("low", "high"):
+        raise ValueError(f"不支持的滤波器类型: {btype}")
+
+    wn = fc / (fs / 2.0)
+    omega_c = np.tan(np.pi * wn / 2.0)
+
+    # 模拟归一化巴特沃斯极点（左半平面）
+    m = np.arange(order, dtype=np.float64)
+    theta = np.pi * (2.0 * m + 1.0) / (2.0 * order)
+    p_proto = -np.sin(theta) + 1j * np.cos(theta)
+
+    if btype == "low":
+        p_analog = omega_c * p_proto
+        k_digital = float(np.real((omega_c ** order) / np.prod(1.0 - p_analog)))
+        zero_val = 1.0  # (z + 1) -> b = [1, 2, 1] 或 [1, 1, 0]
+    else:
+        p_analog = omega_c / p_proto
+        k_digital = float(np.real(1.0 / np.prod(1.0 - p_analog)))
+        zero_val = -1.0  # (z - 1) -> b = [1, -2, 1] 或 [1, -1, 0]
+
+    z_poles = (1.0 + p_analog) / (1.0 - p_analog)
+
+    # 将共轭极点配对为二阶节；若为奇数阶则保留一个一阶节
+    # 对共轭极点按虚部排序以保证稳定配对
+    imag_pos = z_poles[np.imag(z_poles) > 1e-12]
+    imag_pos = imag_pos[np.argsort(np.abs(imag_pos))]
+    real_poles = z_poles[np.abs(np.imag(z_poles)) <= 1e-12]
+
+    sections = []
+    pole_mags = []
+
+    for zp in imag_pos:
+        a1 = float(-2.0 * np.real(zp))
+        a2 = float(np.real(zp * np.conj(zp)))
+        b = np.array([1.0, 2.0 * zero_val, 1.0], dtype=np.float64)
+        a = np.array([1.0, a1, a2], dtype=np.float64)
+        sections.append((b, a))
+        pole_mags.append(float(np.abs(zp)))
+
+    for rp in real_poles:
+        rp_real = float(np.real(rp))
+        b = np.array([1.0, zero_val, 0.0], dtype=np.float64)
+        a = np.array([1.0, -rp_real, 0.0], dtype=np.float64)
+        sections.append((b, a))
+        pole_mags.append(abs(rp_real))
+
+    # 极点最靠近单位圆的节放在最后（与 SciPy zpk2sos 一致）
+    order_idx = np.argsort(pole_mags)
+    n_sec = len(sections)
+    sos = np.zeros((n_sec, 6), dtype=np.float64)
+
+    # 将总增益均匀分配到各个节，防止超窄带（极小 Wn）时中间结果溢出/下溢
+    g_sec = float(np.copysign(abs(k_digital) ** (1.0 / n_sec), k_digital))
+    for out_i, src_i in enumerate(order_idx):
+        b, a = sections[int(src_i)]
+        sos[out_i, 0:3] = b * g_sec
+        sos[out_i, 3:6] = a
+
+    return sos
+
+
+def _sosfilt_core(sos: np.ndarray, x: np.ndarray, zi: np.ndarray) -> np.ndarray:
+    """Direct Form II Transposed SOS 滤波核心（纯 Python 兜底实现）。"""
+    n_sec = sos.shape[0]
+    n_samples = x.shape[0]
+    y = x.copy()
+
+    for s in range(n_sec):
+        b0 = sos[s, 0]
+        b1 = sos[s, 1]
+        b2 = sos[s, 2]
+        a1 = sos[s, 4]
+        a2 = sos[s, 5]
+        z0 = zi[s, 0]
+        z1 = zi[s, 1]
+
+        for i in range(n_samples):
+            xi = y[i]
+            yi = b0 * xi + z0
+            z0 = b1 * xi - a1 * yi + z1
+            z1 = b2 * xi - a2 * yi
+            y[i] = yi
+
+    return y
+
+
+def _sosfilt_zi(sos: np.ndarray) -> np.ndarray:
+    """计算级联 SOS 阶跃稳态初始条件 zi，用于消除端点数倍瞬态。"""
+    n_sec = sos.shape[0]
+    zi = np.zeros((n_sec, 2), dtype=np.float64)
+    scale = 1.0
+
+    for s in range(n_sec):
+        b0, b1, b2, _, a1, a2 = sos[s]
+        denom = 1.0 + a1 + a2
+        h1 = (b0 + b1 + b2) / denom if abs(denom) > 1e-30 else 0.0
+        # 求解 (I - A) * zi_s = b[1:] - a[1:] * h1
+        zi[s, 1] = scale * (b2 - a2 * h1)
+        zi[s, 0] = scale * ((b1 + b2) - (a1 + a2) * h1)
+        scale *= h1
+
+    return zi
+
+
+def sosfiltfilt_zero_phase(sos: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """零相位双向 SOS 滤波（奇对称边界延拓 + 稳态初值）。"""
+    x_arr = np.ascontiguousarray(x, dtype=np.float64)
+    n = x_arr.shape[0]
+    if n < 2:
+        return x_arr.copy()
+
+    n_sec = sos.shape[0]
+    padlen = min(n - 1, 3 * (2 * n_sec))
+    if _scipy_sosfiltfilt is not None and n > padlen:
+        return np.ascontiguousarray(_scipy_sosfiltfilt(sos, x_arr, padlen=padlen), dtype=np.float64)
+
+    if padlen >= 1:
+        left_pad = 2.0 * x_arr[0] - x_arr[padlen:0:-1]
+        right_pad = 2.0 * x_arr[-1] - x_arr[-2 : -padlen - 2 : -1]
+        x_ext = np.concatenate((left_pad, x_arr, right_pad))
+    else:
+        x_ext = x_arr
+
+    zi = _sosfilt_zi(sos)
+    y_fwd = _sosfilt_core(sos, x_ext, zi * x_ext[0])
+    y_rev_in = np.ascontiguousarray(y_fwd[::-1])
+    y_bwd = _sosfilt_core(sos, y_rev_in, zi * y_rev_in[0])
+    y_out = y_bwd[::-1]
+
+    if padlen >= 1:
+        return np.ascontiguousarray(y_out[padlen:-padlen])
+    return np.ascontiguousarray(y_out)
+
+
+def compute_fft_single_sided(sig: np.ndarray, fs: float) -> Tuple[np.ndarray, np.ndarray]:
+    """计算去均值单边幅值谱（与 pic.m 逻辑一致）。"""
+    n = len(sig)
+    if n == 0:
+        return np.array([], dtype=np.float64), np.array([], dtype=np.float64)
+    y = sig - np.mean(sig)
+    y_fft = np.fft.rfft(y)
+    p1 = np.abs(y_fft) / float(n)
+    if n % 2 == 0:
+        if len(p1) > 2:
+            p1[1:-1] *= 2.0
+    else:
+        if len(p1) > 1:
+            p1[1:] *= 2.0
+    f = np.fft.rfftfreq(n, d=1.0 / fs)
+    return f, p1
+
+
+def find_top_spectrum_peaks(
+    f: np.ndarray,
+    p1: np.ndarray,
+    top_k: int = 5,
+    f_max: Optional[float] = None,
+    min_sep_hz: float = 500.0,
+) -> list[Tuple[float, float]]:
+    """在频谱中提取幅值最强的若干个独立谱峰（满足最小频率间隔 min_sep_hz）。"""
+    if len(f) < 3 or len(p1) < 3 or top_k <= 0:
+        return []
+
+    mask = f > 0.0
+    if f_max is not None:
+        mask = mask & (f <= float(f_max))
+    f_sub = f[mask]
+    y_sub = p1[mask]
+    if len(y_sub) < 3:
+        return []
+
+    # 严格局部极大值
+    is_peak = (
+        (y_sub[1:-1] >= y_sub[:-2])
+        & (y_sub[1:-1] >= y_sub[2:])
+        & ((y_sub[1:-1] > y_sub[:-2]) | (y_sub[1:-1] > y_sub[2:]))
+    )
+    pk_indices = np.where(is_peak)[0] + 1
+    if len(pk_indices) == 0:
+        idx_max = int(np.argmax(y_sub))
+        return [(float(f_sub[idx_max]), float(y_sub[idx_max]))]
+
+    # 按幅值从高到低贪心挑选间隔 >= min_sep_hz 的谱峰
+    sorted_indices = pk_indices[np.argsort(y_sub[pk_indices])[::-1]]
+    selected: list[Tuple[float, float]] = []
+    sep = float(max(0.0, min_sep_hz))
+    for idx in sorted_indices:
+        freq_hz = float(f_sub[idx])
+        amp_v = float(y_sub[idx])
+        if all(abs(freq_hz - s_f) >= sep for s_f, _ in selected):
+            selected.append((freq_hz, amp_v))
+            if len(selected) >= top_k:
+                break
+    return selected
+
+
+def clamp_segment_indices(
+    n_total: int, start_idx_1based: int, n_plot: int
+) -> Tuple[int, int, int, str]:
+    """按 pic.m 规则（1-based 起始点）校验并截断区间，返回 (s0_0based, e0_0based, actual_n, warning)。"""
+    if n_total <= 0:
+        raise ValueError("数据为空")
+
+    warn_parts = []
+    start_1 = int(start_idx_1based)
+    if start_1 < 1:
+        start_1 = 1
+        warn_parts.append("起始点小于 1，已自动修正为 1")
+    if start_1 > n_total:
+        start_1 = n_total
+        warn_parts.append(f"起始点超出总点数 {n_total}，已自动修正为 {n_total}")
+
+    req_n = max(1, int(n_plot))
+    end_1 = start_1 + req_n - 1
+    if end_1 > n_total:
+        end_1 = n_total
+        warn_parts.append("绘图范围超出数据长度，已自动截断至末尾")
+
+    s_0 = start_1 - 1
+    e_0 = end_1
+    actual_n = e_0 - s_0
+    return s_0, e_0, actual_n, "；".join(warn_parts)
+
+
+def compute_raw_segment(
+    data_full: np.ndarray,
+    start_idx_1based: int,
+    n_plot: int,
+    fs: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, str]:
+    """截取原始数据片段并计算单边频谱。"""
+    s_0, e_0, actual_n, warn = clamp_segment_indices(len(data_full), start_idx_1based, n_plot)
+    seg = np.ascontiguousarray(data_full[s_0:e_0], dtype=np.float64)
+    t = np.arange(actual_n, dtype=np.float64) / float(fs)
+    f, p1 = compute_fft_single_sided(seg, fs)
+    return t, seg, f, p1, actual_n, warn
+
+
+def apply_buffered_filter(
+    data_full: np.ndarray,
+    start_idx_1based: int,
+    n_plot: int,
+    fs: float,
+    buf_time: float,
+    fc: float,
+    order: int,
+    btype: str,
+) -> FilterResult:
+    """复刻 pic.m 加长缓冲零相位滤波、裁剪过渡段、FFT 及低通峰峰值统计。"""
+    n_total = len(data_full)
+    s_0, e_0, actual_n, _ = clamp_segment_indices(n_total, start_idx_1based, n_plot)
+    buf = max(0, int(round(float(buf_time) * float(fs))))
+
+    ext_s = max(0, s_0 - buf)
+    ext_e = min(n_total, e_0 + buf)
+    left_cut = s_0 - ext_s
+    right_cut = ext_e - e_0
+
+    tag = "低通" if btype == "low" else "高通"
+    warn_msg = ""
+    if left_cut < buf or right_cut < buf:
+        warn_msg = f"{tag}：数据首尾不足 bufTime ({buf_time:g} s) 缓冲，边界可能有残留失真"
+
+    sos = design_butter_sos(order=int(order), fc=float(fc), fs=float(fs), btype=btype)
+    seg_ext = data_full[ext_s:ext_e]
+    seg_ext_f = sosfiltfilt_zero_phase(sos, seg_ext)
+
+    end_slice = len(seg_ext_f) - right_cut if right_cut > 0 else len(seg_ext_f)
+    seg_filtered = np.ascontiguousarray(seg_ext_f[left_cut:end_slice], dtype=np.float64)
+
+    t = np.arange(actual_n, dtype=np.float64) / float(fs)
+    f, p1 = compute_fft_single_sided(seg_filtered, fs)
+
+    vpp = vmax = vmin = t_max = t_min = None
+    if btype == "low" and actual_n > 0:
+        i_max = int(np.argmax(seg_filtered))
+        i_min = int(np.argmin(seg_filtered))
+        vmax = float(seg_filtered[i_max])
+        vmin = float(seg_filtered[i_min])
+        vpp = float(vmax - vmin)
+        t_max = float(t[i_max])
+        t_min = float(t[i_min])
+
+    return FilterResult(
+        btype=btype,
+        fc=float(fc),
+        order=int(order),
+        t=t,
+        signal=seg_filtered,
+        f=f,
+        p1=p1,
+        warning_msg=warn_msg,
+        vpp=vpp,
+        vmax=vmax,
+        vmin=vmin,
+        t_max=t_max,
+        t_min=t_min,
+    )
+
+
+def apply_buffered_bandpass(
+    data_full: np.ndarray,
+    start_idx_1based: int,
+    n_plot: int,
+    fs: float,
+    buf_time: float,
+    f_low: float,
+    f_high: float,
+    order: int = 4,
+) -> FilterResult:
+    """带长缓冲的零相位巴特沃斯带通滤波（先高通 f_low，再低通 f_high）。"""
+    f_l = float(f_low)
+    f_h = float(f_high)
+    fs_f = float(fs)
+    if f_l <= 0 or f_h <= f_l or f_h >= fs_f / 2.0:
+        raise ValueError(
+            f"带通截止频率必须满足 0 < f_low < f_high < {fs_f/2.0:g} Hz，当前为 [{f_l:g}, {f_h:g}] Hz"
+        )
+
+    n_total = len(data_full)
+    s_0, e_0, actual_n, _ = clamp_segment_indices(n_total, start_idx_1based, n_plot)
+    buf = max(0, int(round(float(buf_time) * fs_f)))
+
+    ext_s = max(0, s_0 - buf)
+    ext_e = min(n_total, e_0 + buf)
+    left_cut = s_0 - ext_s
+    right_cut = ext_e - e_0
+
+    warn_msg = ""
+    if left_cut < buf or right_cut < buf:
+        warn_msg = f"带通：数据首尾不足 bufTime ({buf_time:g} s) 缓冲，边界可能有残留失真"
+
+    sos_hp = design_butter_sos(order=int(order), fc=f_l, fs=fs_f, btype="high")
+    sos_lp = design_butter_sos(order=int(order), fc=f_h, fs=fs_f, btype="low")
+
+    seg_ext = data_full[ext_s:ext_e]
+    seg_ext_f = sosfiltfilt_zero_phase(sos_lp, sosfiltfilt_zero_phase(sos_hp, seg_ext))
+
+    end_slice = len(seg_ext_f) - right_cut if right_cut > 0 else len(seg_ext_f)
+    seg_filtered = np.ascontiguousarray(seg_ext_f[left_cut:end_slice], dtype=np.float64)
+
+    t = np.arange(actual_n, dtype=np.float64) / fs_f
+    f, p1 = compute_fft_single_sided(seg_filtered, fs_f)
+
+    return FilterResult(
+        btype="band",
+        fc=f_h,
+        order=int(order),
+        t=t,
+        signal=seg_filtered,
+        f=f,
+        p1=p1,
+        warning_msg=warn_msg,
+    )
+
+
+def compute_instantaneous_freq(
+    phi_unwrap: np.ndarray, fs: float, smooth_ms: float = 0.5
+) -> np.ndarray:
+    """由解包裹相位计算瞬时拍频 f_b(t) (Hz)，可选中心滑动平均平滑。"""
+    n = len(phi_unwrap)
+    if n < 2:
+        return np.zeros(n, dtype=np.float64)
+
+    f_raw = np.gradient(phi_unwrap) * (float(fs) / (2.0 * np.pi))
+    w = int(round(float(smooth_ms) * 1e-3 * float(fs)))
+    if w <= 1:
+        return f_raw
+    if w % 2 == 0:
+        w += 1
+    w = min(w, n if n % 2 == 1 else max(1, n - 1))
+    if w <= 1:
+        return f_raw
+
+    pad = w // 2
+    padded = np.pad(f_raw, (pad, pad), mode="edge")
+    kernel = np.ones(w, dtype=np.float64) / float(w)
+    return np.convolve(padded, kernel, mode="valid")[:n]
+
+
+def analytic_signal_hilbert(x: np.ndarray) -> np.ndarray:
+    """基于 FFT 构造解析信号，与 MATLAB `hilbert(x)` 完全一致。"""
+    x_arr = np.asarray(x, dtype=np.float64)
+    n = x_arr.shape[0]
+    if n == 0:
+        return np.array([], dtype=np.complex128)
+    xf = np.fft.fft(x_arr, n=n)
+    h = np.zeros(n, dtype=np.float64)
+    if n % 2 == 0:
+        h[0] = 1.0
+        h[n // 2] = 1.0
+        h[1 : n // 2] = 2.0
+    else:
+        h[0] = 1.0
+        h[1 : (n + 1) // 2] = 2.0
+    return np.fft.ifft(xf * h)
+
+
+def compute_hilbert_phase(
+    sig: np.ndarray,
+    t: np.ndarray,
+    source_label: str,
+) -> HilbertResult:
+    """计算希尔伯特包裹相位、解包裹相位、最小二乘去斜坡与工程非线性度。"""
+    n = len(sig)
+    if n < 2:
+        raise ValueError("希尔伯特相位解调至少需要 2 个采样点")
+
+    sig_analytic = analytic_signal_hilbert(sig)
+    phi_wrap = np.angle(sig_analytic)
+    phi_unwrap = np.unwrap(phi_wrap)
+
+    x = np.arange(n, dtype=np.float64)
+    coeffs = np.polyfit(x, phi_unwrap, 1)
+    phi_ramp = np.polyval(coeffs, x)
+    phi_unramp = phi_unwrap - phi_ramp
+
+    full_range = float(np.max(phi_unwrap) - np.min(phi_unwrap))
+    max_dev = float(np.max(np.abs(phi_unramp)))
+    nonlinearity = (max_dev / full_range) if full_range > 0.0 else 0.0
+
+    return HilbertResult(
+        source_label=source_label,
+        t=t,
+        sig_in=sig,
+        phi_wrap=phi_wrap,
+        phi_unwrap=phi_unwrap,
+        phi_ramp=phi_ramp,
+        phi_unramp=phi_unramp,
+        nonlinearity=nonlinearity,
+    )
+
+
+def save_single_column_csv(filepath: str, arr: np.ndarray) -> Path:
+    """保存单列无表头 CSV（与 MATLAB writematrix 格式一致）。"""
+    out_path = Path(filepath)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    pd.Series(np.asarray(arr, dtype=np.float64)).to_csv(
+        out_path, index=False, header=False
+    )
+    return out_path
