@@ -1,14 +1,28 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v1.13",
+  "version": "v1.14",
   "updated_at": "2026-12-01",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v1.13.zip",
-  "sha256": "61ab52c19e41fbe0eb18a09cc5e7fe4958b934e0681504b77ec841104b7f19fb",
-  "size_bytes": 105558,
+  "zip_path": "updates/qcl_tool_v1.14.zip",
+  "sha256": "91c425cb79b85160a64084a1c610e060e2765eef21173bc3658e853c5e52cc17",
+  "size_bytes": 105962,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v1.14",
+      "date": "2026-12-01",
+      "category": "功能增强",
+      "title": "【非线性校正】DG900 导出点数与 AFG 频率支持界面可调",
+      "highlights": [
+        "将【非线性校正 (PI-SNAPID)】原固定的 5000 点 / AFG 50000 升级为界面可编辑输入框（默认初值仍为 5000 点与 50000），【恢复默认参数】同步支持一键还原。",
+        "预插值生成与 DG900 CSV 导出均实时读取自定义点数（200 ~ 1,000,000）与 AFG Frequency（> 0），导出文件自动按目标点数重采样并写入对应 DOTS / AFG Frequency 表头。"
+      ],
+      "modules": [
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v1.13",
       "date": "2026-12-01",

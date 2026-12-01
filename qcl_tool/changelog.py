@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.13"
+APP_VERSION = "v1.14"
 APP_UPDATED_AT = "2026-12-01"
 
 
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.14",
+        date="2026-12-01",
+        category="功能增强",
+        title="【非线性校正】DG900 导出点数与 AFG 频率支持界面可调",
+        highlights=(
+            "将【非线性校正 (PI-SNAPID)】原固定的 5000 点 / AFG 50000 升级为界面可编辑输入框（默认初值仍为 5000 点与 50000），【恢复默认参数】同步支持一键还原。",
+            "预插值生成与 DG900 CSV 导出均实时读取自定义点数（200 ~ 1,000,000）与 AFG Frequency（> 0），导出文件自动按目标点数重采样并写入对应 DOTS / AFG Frequency 表头。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.13",
         date="2026-12-01",

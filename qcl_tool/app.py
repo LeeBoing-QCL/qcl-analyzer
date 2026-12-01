@@ -276,7 +276,8 @@ class QCLAnalyzerApp:
         self.var_nl_eta1 = tk.StringVar(value="0.08")
         self.var_nl_eta2 = tk.StringVar(value="0.95")
         self.var_nl_eta3 = tk.StringVar(value="0.01")
-        self.var_nl_narb = tk.StringVar(value="10000")
+        self.var_nl_narb = tk.StringVar(value="5000")
+        self.var_nl_afg_freq = tk.StringVar(value="50000")
         self.var_nl_stage = tk.StringVar(value="未分析")
 
         # 矫正效果预估参数
@@ -578,9 +579,12 @@ class QCLAnalyzerApp:
         ttk.Label(r2, text="η2(I):").pack(side=tk.LEFT)
         ttk.Entry(r2, textvariable=self.var_nl_eta2, width=6).pack(side=tk.LEFT, padx=(2, 8))
         ttk.Label(r2, text="η3(D):").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_eta3, width=6).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Button(r2, text="恢复默认参数", command=self._reset_nl_hyperparams).pack(side=tk.LEFT, padx=(0, 10))
-        ttk.Label(r2, text="固定: 5000点 / AFG 50000", foreground="#4B5563").pack(side=tk.LEFT)
+        ttk.Entry(r2, textvariable=self.var_nl_eta3, width=6).pack(side=tk.LEFT, padx=(2, 10))
+        ttk.Label(r2, text="点数:").pack(side=tk.LEFT)
+        ttk.Entry(r2, textvariable=self.var_nl_narb, width=6).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Label(r2, text="AFG频率:").pack(side=tk.LEFT)
+        ttk.Entry(r2, textvariable=self.var_nl_afg_freq, width=7).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Button(r2, text="恢复默认参数", command=self._reset_nl_hyperparams).pack(side=tk.LEFT)
 
         r3 = ttk.Frame(b5)
         r3.pack(fill=tk.X)
@@ -1371,7 +1375,16 @@ class QCLAnalyzerApp:
         self.var_nl_ch2_status.set(f"外部CH2: {name}")
         self.log(f"已加载同步 CH2 驱动波形: {name} ({sig2.n_total:,} 点)")
 
-    def _parse_nl_params(self) -> tuple[float, float, float, float, float, float, float, float, int]:
+    def _parse_dg900_params(self) -> tuple[int, float]:
+        n_dots = int(float(self.var_nl_narb.get().strip()))
+        afg_freq = float(self.var_nl_afg_freq.get().strip())
+        if not (200 <= n_dots <= 1_000_000):
+            raise ValueError("任意波点数须设置在 200 ~ 1,000,000 之间")
+        if afg_freq <= 0:
+            raise ValueError("AFG 频率必须大于 0")
+        return n_dots, afg_freq
+
+    def _parse_nl_params(self) -> tuple[float, float, float, float, float, float, float, float, float, int]:
         fs = float(self.var_fs.get().strip())
         buf_time = float(self.var_buf_time.get().strip())
         f_low = float(self.var_nl_flow.get().strip())
@@ -1381,7 +1394,7 @@ class QCLAnalyzerApp:
         roi_pct = float(self.var_nl_roi.get().strip())
         u_min = float(self.var_nl_umin.get().strip())
         u_max = float(self.var_nl_umax.get().strip())
-        n_arb = 5000
+        n_arb, _ = self._parse_dg900_params()
         if f_mod <= 0 or opd_m <= 0:
             raise ValueError("调制频率 f_mod 与光程差 ΔL 必须大于 0")
         if u_max <= u_min:
@@ -1456,7 +1469,9 @@ class QCLAnalyzerApp:
         self.var_nl_eta1.set("0.08")
         self.var_nl_eta2.set("0.95")
         self.var_nl_eta3.set("0.01")
-        self.log("【非线性校正】已恢复默认 SNAPID 超参数：K=0.5，η=(0.08, 0.95, 0.01)。")
+        self.var_nl_narb.set("5000")
+        self.var_nl_afg_freq.set("50000")
+        self.log("【非线性校正】已恢复默认参数：K=0.5，η=(0.08, 0.95, 0.01)，5000 点，AFG 50000。")
 
     def run_nl_snapid_next(self) -> None:
         if self.snapid_state is None:
@@ -1513,10 +1528,16 @@ class QCLAnalyzerApp:
             messagebox.showinfo("提示", "请先运行预插值或 SNAPID 迭代生成驱动波形后再导出。", parent=self.root)
             return
 
+        try:
+            n_dots, afg_freq = self._parse_dg900_params()
+        except Exception as exc:
+            messagebox.showerror("参数错误", str(exc), parent=self.root)
+            return
+
         default_name = f"u_iter{self.snapid_state.iteration}.csv"
         save_path = filedialog.asksaveasfilename(
             parent=self.root,
-            title="导出 RIGOL DG900 任意波 CSV（5000点 / AFG 50000 / 归零居中）",
+            title=f"导出 RIGOL DG900 任意波 CSV（{n_dots}点 / AFG {afg_freq:g} / 归零居中）",
             initialdir=self._default_save_dir(),
             initialfile=default_name,
             defaultextension=".csv",
@@ -1526,7 +1547,7 @@ class QCLAnalyzerApp:
             return
         try:
             info = export_dg900_waveforms(
-                save_path, self.snapid_state.u_period, n_dots=5000, afg_freq=50000.0
+                save_path, self.snapid_state.u_period, n_dots=n_dots, afg_freq=afg_freq
             )
         except Exception as exc:
             messagebox.showerror("导出失败", f"导出 DG900 CSV 失败：\n{exc}", parent=self.root)
@@ -1545,7 +1566,8 @@ class QCLAnalyzerApp:
         )
         self.log(
             f"✅ 已导出 DG900 CSV: {info.csv_path} "
-            f"(DOTS={info.n_points}, y[V]居中 ±{info.vpp/2:.4f}V, 面板需设 Offset={info.offset:.4f}V -> {info.vmin:.4f}~{info.vmax:.4f}V)"
+            f"(DOTS={info.n_points}, AFG={info.afg_freq:g}, y[V]居中 ±{info.vpp/2:.4f}V, "
+            f"面板需设 Offset={info.offset:.4f}V -> {info.vmin:.4f}~{info.vmax:.4f}V)"
         )
         messagebox.showinfo("导出成功 & 安全提示", msg, parent=self.root)
 
