@@ -50,8 +50,10 @@ from qcl_tool.nonlinearity import (
     CycleNonlinearityResult,
     SNAPIDState,
     analyze_cycle_nonlinearity,
+    compute_adaptive_qilc_next_waveform,
     compute_preinterpolation_waveform,
     compute_snapid_next_waveform,
+    compute_wiener_ilc_next_waveform,
     export_dg900_waveforms,
     predict_correction_effect,
 )
@@ -263,7 +265,7 @@ class QCLAnalyzerApp:
         self.var_hilbert_src = tk.StringVar(value="带通后信号")
         self.var_hilbert_sub2 = tk.StringVar(value="瞬时拍频 f_b(t)")
 
-        # 非线性校正 (PI-SNAPID) 参数
+        # 非线性校正 (ILC / PI-SNAPID) 参数
         self.var_nl_ch2_status = tk.StringVar(value="未选CH2 (单通道估算)")
         self.var_nl_flow = tk.StringVar(value="2000")
         self.var_nl_fhigh = tk.StringVar(value="35000")
@@ -272,7 +274,11 @@ class QCLAnalyzerApp:
         self.var_nl_roi = tk.StringVar(value="80")
         self.var_nl_umin = tk.StringVar(value="1.19")
         self.var_nl_umax = tk.StringVar(value="1.34")
-        self.var_nl_kgain = tk.StringVar(value="0.5")
+        self.var_nl_algo = tk.StringVar(value="维纳反卷积 ILC (推荐<10MHz)")
+        self.var_nl_tau_th = tk.StringVar(value="1.7")
+        self.var_nl_ideal_tri = tk.BooleanVar(value=True)
+        self.var_nl_multi_cycle = tk.BooleanVar(value=True)
+        self.var_nl_kgain = tk.StringVar(value="0.65")
         self.var_nl_eta1 = tk.StringVar(value="0.08")
         self.var_nl_eta2 = tk.StringVar(value="0.95")
         self.var_nl_eta3 = tk.StringVar(value="0.01")
@@ -551,7 +557,7 @@ class QCLAnalyzerApp:
         )
         ttk.Button(b4, text="保存相位数据 (.csv)", command=self._save_hilbert_csv).pack(side=tk.RIGHT)
 
-        # ---- Tab 5: 非线性校正 (PI-SNAPID) ----
+        # ---- Tab 5: 非线性校正 (Wiener ILC / Q-ILC / PI-SNAPID) ----
         b5 = self.tab_nl.ctrl_bar
         r1 = ttk.Frame(b5)
         r1.pack(fill=tk.X, pady=(0, 4))
@@ -572,38 +578,61 @@ class QCLAnalyzerApp:
 
         r2 = ttk.Frame(b5)
         r2.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(r2, text="增益 K:").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_kgain, width=5).pack(side=tk.LEFT, padx=(2, 10))
-        ttk.Label(r2, text="学习率 η1(P):").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_eta1, width=6).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Label(r2, text="η2(I):").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_eta2, width=6).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Label(r2, text="η3(D):").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_eta3, width=6).pack(side=tk.LEFT, padx=(2, 10))
-        ttk.Label(r2, text="点数:").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_narb, width=6).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Label(r2, text="AFG频率:").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_afg_freq, width=7).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Button(r2, text="恢复默认参数", command=self._reset_nl_hyperparams).pack(side=tk.LEFT)
+        ttk.Label(r2, text="迭代算法:").pack(side=tk.LEFT)
+        ttk.Combobox(
+            r2,
+            textvariable=self.var_nl_algo,
+            values=(
+                "维纳反卷积 ILC (推荐<10MHz)",
+                "自适应步长 Q-ILC (无参)",
+                "PI-SNAPID (原论文)",
+            ),
+            state="readonly",
+            width=26,
+        ).pack(side=tk.LEFT, padx=(4, 10))
+        ttk.Label(r2, text="Wiener热滞后τ_th(ms):").pack(side=tk.LEFT)
+        ttk.Entry(r2, textvariable=self.var_nl_tau_th, width=5).pack(side=tk.LEFT, padx=(2, 10))
+        ttk.Checkbutton(r2, text="理想三角波预插值(抗ADC偏置)", variable=self.var_nl_ideal_tri).pack(
+            side=tk.LEFT, padx=(0, 10)
+        )
+        ttk.Checkbutton(r2, text="多周期平均(降噪)", variable=self.var_nl_multi_cycle).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
 
         r3 = ttk.Frame(b5)
-        r3.pack(fill=tk.X)
-        ttk.Button(r3, text="1.分析非线性", style="Accent.TButton", command=self.run_nl_analyze).pack(
+        r3.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(r3, text="SNAPID K:").pack(side=tk.LEFT)
+        ttk.Entry(r3, textvariable=self.var_nl_kgain, width=5).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Label(r3, text="η1(P):").pack(side=tk.LEFT)
+        ttk.Entry(r3, textvariable=self.var_nl_eta1, width=5).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(r3, text="η2(I):").pack(side=tk.LEFT)
+        ttk.Entry(r3, textvariable=self.var_nl_eta2, width=5).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(r3, text="η3(D):").pack(side=tk.LEFT)
+        ttk.Entry(r3, textvariable=self.var_nl_eta3, width=5).pack(side=tk.LEFT, padx=(2, 10))
+        ttk.Label(r3, text="点数:").pack(side=tk.LEFT)
+        ttk.Entry(r3, textvariable=self.var_nl_narb, width=6).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Label(r3, text="AFG频率:").pack(side=tk.LEFT)
+        ttk.Entry(r3, textvariable=self.var_nl_afg_freq, width=7).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Button(r3, text="恢复默认参数", command=self._reset_nl_hyperparams).pack(side=tk.LEFT)
+
+        r4 = ttk.Frame(b5)
+        r4.pack(fill=tk.X)
+        ttk.Button(r4, text="1.分析非线性", style="Accent.TButton", command=self.run_nl_analyze).pack(
             side=tk.LEFT, padx=(0, 6)
         )
-        ttk.Button(r3, text="2.预插值生成 u1", command=self.run_nl_preinterp).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(r3, text="3.SNAPID 迭代 u(n+1)", command=self.run_nl_snapid_next).pack(
+        ttk.Button(r4, text="2.预插值生成 u1", command=self.run_nl_preinterp).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(r4, text="3.迭代生成 u(n+1)", command=self.run_nl_snapid_next).pack(
             side=tk.LEFT, padx=(0, 6)
         )
-        ttk.Button(r3, text="重置迭代", command=self.reset_nl_state).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Label(r3, textvariable=self.var_nl_stage, foreground="#B45309", font=("Microsoft YaHei UI", 9, "bold")).pack(
+        ttk.Button(r4, text="重置迭代", command=self.reset_nl_state).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(r4, textvariable=self.var_nl_stage, foreground="#B45309", font=("Microsoft YaHei UI", 9, "bold")).pack(
             side=tk.LEFT
         )
 
-        ttk.Button(r3, text="保存图像 (.png)", command=lambda: self._save_tab_png("nl")).pack(
+        ttk.Button(r4, text="保存图像 (.png)", command=lambda: self._save_tab_png("nl")).pack(
             side=tk.RIGHT, padx=(6, 0)
         )
-        ttk.Button(r3, text="导出 DG900 波形", style="Accent.TButton", command=self.export_nl_dg900).pack(
+        ttk.Button(r4, text="导出 DG900 波形", style="Accent.TButton", command=self.export_nl_dg900).pack(
             side=tk.RIGHT
         )
 
@@ -1410,6 +1439,7 @@ class QCLAnalyzerApp:
         try:
             fs, buf_time, f_low, f_high, f_mod, opd_m, roi_ratio, u_min, u_max, _ = self._parse_nl_params()
             ch2 = self._get_active_ch2()
+            multi_avg = bool(self.var_nl_multi_cycle.get())
             res = analyze_cycle_nonlinearity(
                 self.loaded.data,
                 fs=fs,
@@ -1422,6 +1452,7 @@ class QCLAnalyzerApp:
                 u_max=u_max,
                 buf_time=buf_time,
                 ch2_full=ch2,
+                multi_cycle_avg=multi_avg,
             )
         except Exception as exc:
             messagebox.showerror("非线性分析失败", str(exc), parent=self.root)
@@ -1430,14 +1461,14 @@ class QCLAnalyzerApp:
         self.nl_analysis = res
         if res.warning_msg:
             self.log(f"[警告] {res.warning_msg}")
-        mode_str = "同步CH2精确切分" if res.used_ch2 else "单通道拍频折返估算(离线预览)"
+        mode_str = f"同步CH2/{res.n_cycles_used}周期平均" if res.used_ch2 else "单通道拍频折返估算(离线预览)"
         self.log(
             f"【非线性分析 ({mode_str})】"
-            f"上扫: NL={res.up.rel_nl_pct:.3f}% (RMS={res.up.rms_err_ghz:.3f} GHz, Δν={res.up.delta_nu_ghz:.2f} GHz, FWHM={res.up.fwhm_hz:.0f} Hz) | "
-            f"下扫: NL={res.down.rel_nl_pct:.3f}% (RMS={res.down.rms_err_ghz:.3f} GHz, Δν={res.down.delta_nu_ghz:.2f} GHz, FWHM={res.down.fwhm_hz:.0f} Hz)"
+            f"上扫: NL={res.up.rel_nl_pct:.3f}% (RMS={res.up.rms_err_ghz*1e3:.1f} MHz, Δν={res.up.delta_nu_ghz:.2f} GHz, FWHM={res.up.fwhm_hz:.0f} Hz) | "
+            f"下扫: NL={res.down.rel_nl_pct:.3f}% (RMS={res.down.rms_err_ghz*1e3:.1f} MHz, Δν={res.down.delta_nu_ghz:.2f} GHz, FWHM={res.down.fwhm_hz:.0f} Hz)"
         )
         if self.snapid_state is None:
-            self.var_nl_stage.set("已分析初始周期")
+            self.var_nl_stage.set(f"已分析 ({res.n_cycles_used}周期)")
         self._dirty_tabs["nl"] = False
         self._draw_nl()
         return True
@@ -1448,36 +1479,49 @@ class QCLAnalyzerApp:
                 return
         try:
             _, _, _, _, _, _, _, u_min, u_max, n_arb = self._parse_nl_params()
+            ideal_tri = bool(self.var_nl_ideal_tri.get())
             state = compute_preinterpolation_waveform(
-                self.nl_analysis, u_min=u_min, u_max=u_max, n_arb=n_arb
+                self.nl_analysis,
+                u_min=u_min,
+                u_max=u_max,
+                n_arb=n_arb,
+                use_ideal_triangle_ref=ideal_tri,
             )
         except Exception as exc:
             messagebox.showerror("预插值失败", str(exc), parent=self.root)
             return
 
         self.snapid_state = state
-        self.var_nl_stage.set(f"已生成 u1 (PI预插值, {state.n_arb}点)")
+        ref_tag = "理想三角波" if ideal_tri else "实测CH2"
+        self.var_nl_stage.set(f"已生成 u1 (PI-{ref_tag}, {state.n_arb}点)")
         self.log(
-            f"【预插值 PI】已生成第一轮预失真驱动波形 u₁（{state.n_arb} 点，"
+            f"【预插值 PI ({ref_tag})】已生成第一轮预失真驱动波形 u_1（{state.n_arb} 点，"
             f"电压范围 {state.u_period.min():.4f} ~ {state.u_period.max():.4f} V）"
         )
         self._dirty_tabs["pred"] = True
         self._draw_nl()
 
     def _reset_nl_hyperparams(self) -> None:
-        self.var_nl_kgain.set("0.5")
+        self.var_nl_algo.set("维纳反卷积 ILC (推荐<10MHz)")
+        self.var_nl_tau_th.set("1.7")
+        self.var_nl_ideal_tri.set(True)
+        self.var_nl_multi_cycle.set(True)
+        self.var_nl_kgain.set("0.65")
         self.var_nl_eta1.set("0.08")
         self.var_nl_eta2.set("0.95")
         self.var_nl_eta3.set("0.01")
         self.var_nl_narb.set("5000")
         self.var_nl_afg_freq.set("50000")
-        self.log("【非线性校正】已恢复默认参数：K=0.5，η=(0.08, 0.95, 0.01)，5000 点，AFG 50000。")
+        self.log(
+            "【非线性校正】已恢复默认参数：维纳反卷积 ILC (τ_th=1.7 ms)，理想三角波预插值+多周期平均开启，"
+            "SNAPID K=0.65 / η=(0.08, 0.95, 0.01)，5000 点，AFG 50000。"
+        )
 
     def run_nl_snapid_next(self) -> None:
         if self.snapid_state is None:
             messagebox.showinfo(
                 "提示",
-                "请先执行【1.分析非线性】并点击【2.预插值生成 u1】完成第 1 轮初始化，再在回采后执行 SNAPID 迭代。",
+                "请先执行【1.分析非线性】并点击【2.预插值生成 u1】完成第 1 轮初始化，再在回采后执行迭代更新。",
                 parent=self.root,
             )
             return
@@ -1485,31 +1529,57 @@ class QCLAnalyzerApp:
             return
         try:
             _, _, _, _, _, _, _, u_min, u_max, _ = self._parse_nl_params()
-            k_gain = float(self.var_nl_kgain.get().strip())
-            eta1 = float(self.var_nl_eta1.get().strip())
-            eta2 = float(self.var_nl_eta2.get().strip())
-            eta3 = float(self.var_nl_eta3.get().strip())
-            if k_gain <= 0:
-                raise ValueError("神经元增益 K 必须 > 0")
-            if eta1 < 0 or eta2 < 0 or eta3 < 0:
-                raise ValueError("学习率 η1、η2、η3 必须 >= 0")
-            new_state = compute_snapid_next_waveform(
-                self.snapid_state,
-                self.nl_analysis,
-                u_min=u_min,
-                u_max=u_max,
-                k_gain=k_gain,
-                eta=(eta1, eta2, eta3),
-            )
+            algo = self.var_nl_algo.get().strip()
+            if "维纳反卷积" in algo:
+                tau_ms = float(self.var_nl_tau_th.get().strip())
+                if tau_ms < 0:
+                    raise ValueError("热滞后 τ_th 必须 >= 0 ms")
+                new_state = compute_wiener_ilc_next_waveform(
+                    self.snapid_state,
+                    self.nl_analysis,
+                    u_min=u_min,
+                    u_max=u_max,
+                    tau_th_ms=tau_ms,
+                )
+                algo_short = "Wiener-ILC"
+                param_desc = f"τ_th={tau_ms:g} ms"
+            elif "Q-ILC" in algo:
+                new_state = compute_adaptive_qilc_next_waveform(
+                    self.snapid_state,
+                    self.nl_analysis,
+                    u_min=u_min,
+                    u_max=u_max,
+                )
+                algo_short = "Q-ILC"
+                param_desc = "自适应步长"
+            else:
+                k_gain = float(self.var_nl_kgain.get().strip())
+                eta1 = float(self.var_nl_eta1.get().strip())
+                eta2 = float(self.var_nl_eta2.get().strip())
+                eta3 = float(self.var_nl_eta3.get().strip())
+                if k_gain <= 0:
+                    raise ValueError("神经元增益 K 必须 > 0")
+                if eta1 < 0 or eta2 < 0 or eta3 < 0:
+                    raise ValueError("学习率 η1、η2、η3 必须 >= 0")
+                new_state = compute_snapid_next_waveform(
+                    self.snapid_state,
+                    self.nl_analysis,
+                    u_min=u_min,
+                    u_max=u_max,
+                    k_gain=k_gain,
+                    eta=(eta1, eta2, eta3),
+                )
+                algo_short = "SNAPID"
+                param_desc = f"K={k_gain:g}, η=({eta1:g}, {eta2:g}, {eta3:g})"
         except Exception as exc:
-            messagebox.showerror("SNAPID 迭代失败", str(exc), parent=self.root)
+            messagebox.showerror("迭代计算失败", str(exc), parent=self.root)
             return
 
         self.snapid_state = new_state
-        self.var_nl_stage.set(f"已生成 u_{new_state.iteration} (SNAPID)")
+        self.var_nl_stage.set(f"已生成 u_{new_state.iteration} ({algo_short})")
         self.log(
-            f"【SNAPID 第 {new_state.iteration-1} 轮更新】已生成 u_{new_state.iteration}"
-            f"（K={k_gain:g}, η=({eta1:g}, {eta2:g}, {eta3:g})，"
+            f"【{algo_short} 第 {new_state.iteration-1} 轮更新】已生成 u_{new_state.iteration}"
+            f"（{param_desc}，当前上/下扫 RMS={self.nl_analysis.up.rms_err_ghz*1e3:.1f}/{self.nl_analysis.down.rms_err_ghz*1e3:.1f} MHz，"
             f"电压范围 {new_state.u_period.min():.4f} ~ {new_state.u_period.max():.4f} V）"
         )
         self._dirty_tabs["pred"] = True
@@ -1619,8 +1689,8 @@ class QCLAnalyzerApp:
         ax2.text(
             0.03,
             0.94,
-            f"上扫 NL={up.rel_nl_pct:.3f}% (RMS={up.rms_err_ghz:.3f} GHz)\n"
-            f"下扫 NL={dn.rel_nl_pct:.3f}% (RMS={dn.rms_err_ghz:.3f} GHz)",
+            f"上扫 NL={up.rel_nl_pct:.3f}% (RMS={up.rms_err_ghz*1e3:.1f} MHz)\n"
+            f"下扫 NL={dn.rel_nl_pct:.3f}% (RMS={dn.rms_err_ghz*1e3:.1f} MHz)",
             transform=ax2.transAxes,
             va="top",
             fontsize=8.2,
@@ -1662,9 +1732,9 @@ class QCLAnalyzerApp:
         ax4.legend(loc="best", fontsize=8)
         ax4.grid(True, alpha=0.35)
 
-        mode_tag = "同步CH2" if res.used_ch2 else "单通道离线估算"
+        mode_tag = f"同步CH2(avg {res.n_cycles_used}周期)" if res.used_ch2 else "单通道离线估算"
         fig.suptitle(
-            f"【PI-SNAPID 非线性校正】模式={mode_tag} | ΔL={res.opd_m:g} m | ROI={res.roi_ratio*100:.0f}% | {self.var_nl_stage.get()}"
+            f"【QCL 扫频非线性校正】模式={mode_tag} | ΔL={res.opd_m:g} m | ROI={res.roi_ratio*100:.0f}% | {self.var_nl_stage.get()}"
         )
         fig.tight_layout(rect=(0, 0, 1, 0.95))
         self.tab_nl.canvas.draw_idle()

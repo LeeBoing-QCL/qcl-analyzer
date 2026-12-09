@@ -73,11 +73,12 @@ class CycleNonlinearityResult:
     up: SweepSideResult
     down: SweepSideResult
     warning_msg: str = ""
+    n_cycles_used: int = 1
 
 
 @dataclass
 class SNAPIDState:
-    """跨轮次 SNAPID 迭代控制器状态（一整个周期的驱动波形与神经元权重）。"""
+    """跨轮次非线性迭代控制器状态（支持 Wiener ILC / Adaptive Q-ILC / SNAPID）。"""
 
     iteration: int
     n_arb: int
@@ -89,6 +90,9 @@ class SNAPIDState:
     e_prev2_dn: np.ndarray
     w_dn: np.ndarray
     history: list[dict] = field(default_factory=list)
+    du_prev_up: Optional[np.ndarray] = None
+    du_prev_dn: Optional[np.ndarray] = None
+    method: str = "wiener"
 
 
 @dataclass
@@ -200,10 +204,10 @@ def _compute_peak_and_fwhm(sig: np.ndarray, fs: float) -> Tuple[np.ndarray, np.n
     return freqs, spec, f_peak, fwhm
 
 
-def segment_cycle_from_ch2(
+def segment_all_cycles_from_ch2(
     ch2: np.ndarray, fs: float, f_mod: float
-) -> Tuple[int, int, int, np.ndarray]:
-    """根据 CH2 同步驱动电压波形自动定位内部最完整的一个【谷->峰->谷】周期。"""
+) -> Tuple[list[Tuple[int, int, int]], np.ndarray]:
+    """根据 CH2 同步驱动电压波形自动定位所有有效内部【谷->峰->谷】周期。"""
     n_total = len(ch2)
     period_pts = int(round(float(fs) / float(f_mod)))
     half_pts = max(10, period_pts // 2)
@@ -218,7 +222,6 @@ def segment_cycle_from_ch2(
     # 寻找候选谷点（使用 0.7 * period 步进搜索局部最小值，再精定位）
     valleys: list[int] = []
     win_half = max(5, int(round(0.35 * period_pts)))
-    # 局部极小值（距离边界留余量，尽量选内部周期）
     search_step = max(5, int(round(0.25 * period_pts)))
     for center in range(win_half, n_total - win_half, search_step):
         lo = max(0, center - win_half)
@@ -236,7 +239,6 @@ def segment_cycle_from_ch2(
         v0, v1 = valleys[k], valleys[k + 1]
         span = v1 - v0
         if 0.8 * period_pts <= span <= 1.25 * period_pts:
-            # 在两个谷点中间区间找峰点
             p_lo = v0 + int(0.25 * span)
             p_hi = v0 + int(0.75 * span)
             p0 = p_lo + int(np.argmax(u_smooth[p_lo:p_hi]))
@@ -244,14 +246,26 @@ def segment_cycle_from_ch2(
                 cycles.append((v0, p0, v1))
 
     if not cycles:
-        # 回退：在任意完整周期窗口内按全局极值对定位
         v0 = int(np.argmin(u_smooth[: n_total - period_pts]))
         v1 = min(n_total - 1, v0 + period_pts)
         p0 = v0 + int(np.argmax(u_smooth[v0:v1]))
         cycles.append((v0, p0, v1))
+    elif len(cycles) >= 3:
+        # 剔除贴近采样文件首尾边界（<3% 周期缓冲）的边缘周期，降低滤波/Hilbert 端效应
+        edge_margin = int(0.03 * period_pts)
+        interior = [c for c in cycles if c[0] >= edge_margin and c[2] <= n_total - edge_margin]
+        if interior:
+            cycles = interior
 
-    # 优先选择最靠近中间的周期，保证前后都有充足滤波缓冲
-    mid_target = n_total // 2
+    return cycles, u_smooth
+
+
+def segment_cycle_from_ch2(
+    ch2: np.ndarray, fs: float, f_mod: float
+) -> Tuple[int, int, int, np.ndarray]:
+    """根据 CH2 同步驱动电压波形自动定位内部最完整的一个【谷->峰->谷】周期。"""
+    cycles, u_smooth = segment_all_cycles_from_ch2(ch2, fs, f_mod)
+    mid_target = len(ch2) // 2
     v0, p0, v1 = min(cycles, key=lambda c: abs((c[0] + c[2]) * 0.5 - mid_target))
     return v0, p0, v1, u_smooth
 
@@ -370,6 +384,57 @@ def _analyze_one_sweep(
     )
 
 
+def _average_sweep_across_cycles(
+    rep: SweepSideResult, sweeps: list[SweepSideResult]
+) -> SweepSideResult:
+    """对同一波段多周期的瞬时光频、误差曲线与瞬时拍频做等相位平均，抑制随机噪声。"""
+    if len(sweeps) <= 1:
+        return rep
+    n_roi = len(rep.nu_meas_ghz)
+    n_full = len(rep.f_inst_full)
+    t_roi_target = np.linspace(0.0, 1.0, n_roi)
+    t_full_target = np.linspace(0.0, 1.0, n_full)
+
+    nu_stack = [
+        np.interp(t_roi_target, np.linspace(0.0, 1.0, len(s.nu_meas_ghz)), s.nu_meas_ghz)
+        for s in sweeps
+    ]
+    finst_stack = [
+        np.interp(t_full_target, np.linspace(0.0, 1.0, len(s.f_inst_full)), s.f_inst_full)
+        for s in sweeps
+    ]
+    nu_avg = np.mean(nu_stack, axis=0)
+    f_inst_avg = np.mean(finst_stack, axis=0)
+
+    delta_nu_ghz = max(float(abs(nu_avg[-1] - nu_avg[0])), 1e-9)
+    nu_ideal_ghz = np.linspace(float(nu_avg[0]), float(nu_avg[-1]), n_roi)
+    err_ghz = nu_ideal_ghz - nu_avg
+    rms_err_ghz = float(np.sqrt(np.mean(err_ghz ** 2)))
+    rel_nl_pct = float(rms_err_ghz / delta_nu_ghz * 100.0)
+
+    return SweepSideResult(
+        side=rep.side,
+        t_full=rep.t_full,
+        u_full=rep.u_full,
+        f_inst_full=f_inst_avg,
+        roi_slice=rep.roi_slice,
+        t_roi=rep.t_roi,
+        u_roi=rep.u_roi,
+        nu_meas_ghz=nu_avg,
+        nu_ideal_ghz=nu_ideal_ghz,
+        err_ghz=err_ghz,
+        delta_nu_ghz=delta_nu_ghz,
+        rms_err_ghz=rms_err_ghz,
+        rel_nl_pct=rel_nl_pct,
+        fft_f=rep.fft_f,
+        fft_p1=rep.fft_p1,
+        f_peak_hz=rep.f_peak_hz,
+        fwhm_hz=rep.fwhm_hz,
+        beat_amp_v=float(np.mean([s.beat_amp_v for s in sweeps])),
+        noise_std_v=float(np.mean([s.noise_std_v for s in sweeps])),
+    )
+
+
 def analyze_cycle_nonlinearity(
     ch1_full: np.ndarray,
     fs: float,
@@ -382,8 +447,9 @@ def analyze_cycle_nonlinearity(
     u_max: float = 1.34,
     buf_time: float = 0.2,
     ch2_full: Optional[np.ndarray] = None,
+    multi_cycle_avg: bool = True,
 ) -> CycleNonlinearityResult:
-    """对整段数据执行带通滤波 + 周期切分 + 上下扫 ROI 非线性度分析。"""
+    """对整段数据执行带通滤波 + 周期切分（可选多周期相干平均）+ 上下扫 ROI 非线性度分析。"""
     n_total = len(ch1_full)
     if ch2_full is not None and len(ch2_full) != n_total:
         raise ValueError(f"CH1 点数 ({n_total}) 与 CH2 点数 ({len(ch2_full)}) 不一致")
@@ -396,31 +462,43 @@ def analyze_cycle_nonlinearity(
     f_inst_all = compute_instantaneous_freq(phi_all, fs, smooth_ms=0.5)
 
     used_ch2 = ch2_full is not None
+    tau_mzi = float(opd_m) / SPEED_OF_LIGHT
     if used_ch2:
-        v0, p0, v1, u_ref = segment_cycle_from_ch2(ch2_full, fs, f_mod)
+        cycles, u_ref = segment_all_cycles_from_ch2(ch2_full, fs, f_mod)
+        mid_target = n_total // 2
+        rep_idx = min(range(len(cycles)), key=lambda i: abs((cycles[i][0] + cycles[i][2]) * 0.5 - mid_target))
+        v0, p0, v1 = cycles[rep_idx]
     else:
         v0, p0, v1, u_ref = segment_cycle_single_channel(f_inst_all, fs, f_mod, u_min, u_max)
+        cycles = [(v0, p0, v1)]
+        rep_idx = 0
 
-    tau_mzi = float(opd_m) / SPEED_OF_LIGHT
-
-    up_res = _analyze_one_sweep(
-        "up",
-        bp_sig[v0:p0],
-        u_ref[v0:p0],
-        f_inst_all[v0:p0],
-        fs,
-        tau_mzi,
-        roi_ratio,
-    )
-    dn_res = _analyze_one_sweep(
-        "down",
-        bp_sig[p0:v1],
-        u_ref[p0:v1],
-        f_inst_all[p0:v1],
-        fs,
-        tau_mzi,
-        roi_ratio,
-    )
+    if used_ch2 and multi_cycle_avg and len(cycles) > 1:
+        up_list = [
+            _analyze_one_sweep(
+                "up", bp_sig[c0:cp], u_ref[c0:cp], f_inst_all[c0:cp], fs, tau_mzi, roi_ratio
+            )
+            for (c0, cp, _c1) in cycles
+        ]
+        dn_list = [
+            _analyze_one_sweep(
+                "down", bp_sig[cp:c1], u_ref[cp:c1], f_inst_all[cp:c1], fs, tau_mzi, roi_ratio
+            )
+            for (_c0, cp, c1) in cycles
+        ]
+        up_res = _average_sweep_across_cycles(up_list[rep_idx], up_list)
+        dn_res = _average_sweep_across_cycles(dn_list[rep_idx], dn_list)
+        cycle_f_inst = np.concatenate((up_res.f_inst_full, dn_res.f_inst_full))
+        n_cycles_used = len(cycles)
+    else:
+        up_res = _analyze_one_sweep(
+            "up", bp_sig[v0:p0], u_ref[v0:p0], f_inst_all[v0:p0], fs, tau_mzi, roi_ratio
+        )
+        dn_res = _analyze_one_sweep(
+            "down", bp_sig[p0:v1], u_ref[p0:v1], f_inst_all[p0:v1], fs, tau_mzi, roi_ratio
+        )
+        cycle_f_inst = f_inst_all[v0:v1]
+        n_cycles_used = 1
 
     cycle_t = np.arange(v1 - v0, dtype=np.float64) / float(fs)
     return CycleNonlinearityResult(
@@ -434,10 +512,11 @@ def analyze_cycle_nonlinearity(
         u_max=float(u_max),
         cycle_t=cycle_t,
         cycle_u=u_ref[v0:v1],
-        cycle_f_inst=f_inst_all[v0:v1],
+        cycle_f_inst=cycle_f_inst,
         up=up_res,
         down=dn_res,
         warning_msg=bp_res.warning_msg,
+        n_cycles_used=n_cycles_used,
     )
 
 
@@ -455,8 +534,13 @@ def _preinterpolate_half_sweep(
     u_min: float,
     u_max: float,
     n_half: int,
+    use_ideal_triangle_ref: bool = True,
 ) -> np.ndarray:
-    """按论文第 II 节预插值步骤生成单程半周期预失真波形 u_pri(t)。"""
+    """按论文第 II 节预插值步骤生成单程半周期预失真波形 u_pri(t)。
+
+    use_ideal_triangle_ref=True 时仅取 CH2 的谷/峰精确时间锚点并配合理想线性斜坡，
+    彻底规避 8-bit 示波器（如 DPO3052 在 1.2500 V 中点量化偏置）将台阶畸变刻入 u_1(t)。
+    """
     n_side = len(sweep.t_full)
     m0, m1 = sweep.roi_slice
     nu_roi = sweep.nu_meas_ghz
@@ -472,7 +556,13 @@ def _preinterpolate_half_sweep(
     if m1 < n_side:
         nu_ext[m1:] = nu_roi[-1] + slope_roi * (np.arange(m1, n_side, dtype=np.float64) - (m1 - 1))
 
-    u_meas = _normalize_voltage_range(sweep.u_full, u_min, u_max)
+    if use_ideal_triangle_ref:
+        if sweep.side == "up":
+            u_meas = np.linspace(float(u_min), float(u_max), n_side)
+        else:
+            u_meas = np.linspace(float(u_max), float(u_min), n_side)
+    else:
+        u_meas = _normalize_voltage_range(sweep.u_full, u_min, u_max)
     if sweep.side == "up":
         # 上扫：ν_ext 递增，u_meas 递增
         nu_mon = np.maximum.accumulate(nu_ext)
@@ -506,13 +596,18 @@ def compute_preinterpolation_waveform(
     u_min: float,
     u_max: float,
     n_arb: int = 5000,
+    use_ideal_triangle_ref: bool = True,
 ) -> SNAPIDState:
-    """基于初版三角波采集结果做预插值（PI），生成第一轮预失真波形 u_1(t) 并初始化 SNAPID 状态。"""
+    """基于初版三角波采集结果做预插值（PI），生成第一轮预失真波形 u_1(t) 并初始化迭代状态。"""
     n_arb_even = max(200, int(n_arb) - (int(n_arb) % 2))
     n_half = n_arb_even // 2
 
-    u_up = _preinterpolate_half_sweep(analysis.up, u_min, u_max, n_half)
-    u_dn = _preinterpolate_half_sweep(analysis.down, u_min, u_max, n_half)
+    u_up = _preinterpolate_half_sweep(
+        analysis.up, u_min, u_max, n_half, use_ideal_triangle_ref=use_ideal_triangle_ref
+    )
+    u_dn = _preinterpolate_half_sweep(
+        analysis.down, u_min, u_max, n_half, use_ideal_triangle_ref=use_ideal_triangle_ref
+    )
     u_period = np.concatenate((u_up, u_dn))
 
     zeros = np.zeros(n_half, dtype=np.float64)
@@ -540,6 +635,9 @@ def compute_preinterpolation_waveform(
         e_prev2_dn=zeros.copy(),
         w_dn=w_init_dn,
         history=hist,
+        du_prev_up=None,
+        du_prev_dn=None,
+        method="pi",
     )
 
 
@@ -620,33 +718,24 @@ def _snapid_step_half(
     return u_next, w_next
 
 
-def compute_snapid_next_waveform(
+def _finalize_ilc_state(
     state: SNAPIDState,
     analysis: CycleNonlinearityResult,
+    u_next_up: np.ndarray,
+    u_next_dn: np.ndarray,
+    e_n_up: np.ndarray,
+    e_n_dn: np.ndarray,
+    w_next_up: np.ndarray,
+    w_next_dn: np.ndarray,
+    du_up: np.ndarray,
+    du_dn: np.ndarray,
     u_min: float,
     u_max: float,
-    k_gain: float = 1.0,
-    eta: Tuple[float, float, float] = (0.08, 0.95, 0.01),
+    method: str,
 ) -> SNAPIDState:
-    """根据当前采集的非线性误差迭代计算下一轮预失真波形 u_{n+1}(t)。"""
-    n_half = state.n_arb // 2
-    u_curr_up = state.u_period[:n_half]
-    u_curr_dn = state.u_period[n_half:]
-
-    e_n_up = _resample_roi_error_to_half_grid(analysis.up, analysis.roi_ratio, n_half)
-    e_n_dn = _resample_roi_error_to_half_grid(analysis.down, analysis.roi_ratio, n_half)
-
-    is_first = state.iteration <= 1 and not np.any(state.e_prev1_up)
-    u_next_up, w_next_up = _snapid_step_half(
-        u_curr_up, e_n_up, state.e_prev1_up, state.e_prev2_up, state.w_up,
-        u_min, u_max, k_gain, eta, is_first,
-    )
-    u_next_dn, w_next_dn = _snapid_step_half(
-        u_curr_dn, e_n_dn, state.e_prev1_dn, state.e_prev2_dn, state.w_dn,
-        u_min, u_max, k_gain, eta, is_first,
-    )
-
-    # 确保峰/谷衔接点精确连续且在安全限幅内
+    """统一执行端点连续衔接、安全电压限幅并封装下一轮迭代状态。"""
+    u_next_up = u_next_up.copy()
+    u_next_dn = u_next_dn.copy()
     u_next_up[0] = u_min
     u_next_up[-1] = u_max
     u_next_dn[0] = u_max
@@ -676,6 +765,191 @@ def compute_snapid_next_waveform(
         e_prev2_dn=state.e_prev1_dn.copy(),
         w_dn=w_next_dn,
         history=new_hist,
+        du_prev_up=du_up,
+        du_prev_dn=du_dn,
+        method=method,
+    )
+
+
+def compute_snapid_next_waveform(
+    state: SNAPIDState,
+    analysis: CycleNonlinearityResult,
+    u_min: float,
+    u_max: float,
+    k_gain: float = 0.65,
+    eta: Tuple[float, float, float] = (0.08, 0.95, 0.01),
+) -> SNAPIDState:
+    """根据当前采集的非线性误差使用 PI-SNAPID 迭代计算下一轮预失真波形 u_{n+1}(t)。"""
+    n_half = state.n_arb // 2
+    u_curr_up = state.u_period[:n_half]
+    u_curr_dn = state.u_period[n_half:]
+
+    e_n_up = _resample_roi_error_to_half_grid(analysis.up, analysis.roi_ratio, n_half)
+    e_n_dn = _resample_roi_error_to_half_grid(analysis.down, analysis.roi_ratio, n_half)
+
+    is_first = state.iteration <= 1 and not np.any(state.e_prev1_up)
+    u_next_up, w_next_up = _snapid_step_half(
+        u_curr_up, e_n_up, state.e_prev1_up, state.e_prev2_up, state.w_up,
+        u_min, u_max, k_gain, eta, is_first,
+    )
+    u_next_dn, w_next_dn = _snapid_step_half(
+        u_curr_dn, e_n_dn, state.e_prev1_dn, state.e_prev2_dn, state.w_dn,
+        u_min, u_max, k_gain, eta, is_first,
+    )
+    return _finalize_ilc_state(
+        state,
+        analysis,
+        u_next_up,
+        u_next_dn,
+        e_n_up,
+        e_n_dn,
+        w_next_up,
+        w_next_dn,
+        u_next_up - u_curr_up,
+        u_next_dn - u_curr_dn,
+        u_min,
+        u_max,
+        method="snapid",
+    )
+
+
+def _wiener_step_half(
+    u_curr: np.ndarray,
+    e_n: np.ndarray,
+    u_min: float,
+    u_max: float,
+    f_mod: float,
+    n_arb: int,
+    tau_th_ms: float = 1.7,
+    damping: float = 0.75,
+    fc_hz: float = 300.0,
+    lam: float = 0.02,
+) -> np.ndarray:
+    """单程半周期维纳反卷积 ILC（先相位超前抵消一阶热滞后，再零相位低通抑噪）。"""
+    n_half = len(u_curr)
+    span = max(float(u_max - u_min), 1e-9)
+    fs_grid = max(float(n_arb) * float(f_mod), 1.0)
+    freqs = np.fft.rfftfreq(n_half, d=1.0 / fs_grid)
+
+    tau_s = max(float(tau_th_ms), 0.0) * 1e-3
+    h_th = 1.0 / (1.0 + 1j * 2.0 * np.pi * freqs * tau_s)
+    q_lp = 1.0 / (1.0 + (freqs / max(float(fc_hz), 10.0)) ** 4)
+    w_filt = q_lp * np.conj(h_th) / (np.abs(h_th) ** 2 + max(float(lam), 1e-6))
+
+    du = float(damping) * span * np.fft.irfft(w_filt * np.fft.rfft(e_n), n=n_half)
+    return np.clip(u_curr + du, u_min, u_max)
+
+
+def compute_wiener_ilc_next_waveform(
+    state: SNAPIDState,
+    analysis: CycleNonlinearityResult,
+    u_min: float,
+    u_max: float,
+    tau_th_ms: float = 1.7,
+    damping: float = 0.75,
+    fc_hz: float = 300.0,
+    lam: float = 0.02,
+) -> SNAPIDState:
+    """维纳反卷积迭代学习控制（Wiener Deconvolution ILC，推荐用于 <10 MHz 快速收敛）。"""
+    n_half = state.n_arb // 2
+    u_curr_up = state.u_period[:n_half]
+    u_curr_dn = state.u_period[n_half:]
+
+    e_n_up = _resample_roi_error_to_half_grid(analysis.up, analysis.roi_ratio, n_half)
+    e_n_dn = _resample_roi_error_to_half_grid(analysis.down, analysis.roi_ratio, n_half)
+
+    u_next_up = _wiener_step_half(
+        u_curr_up, e_n_up, u_min, u_max, analysis.f_mod, state.n_arb,
+        tau_th_ms=tau_th_ms, damping=damping, fc_hz=fc_hz, lam=lam,
+    )
+    u_next_dn = _wiener_step_half(
+        u_curr_dn, e_n_dn, u_min, u_max, analysis.f_mod, state.n_arb,
+        tau_th_ms=tau_th_ms, damping=damping, fc_hz=fc_hz, lam=lam,
+    )
+    return _finalize_ilc_state(
+        state,
+        analysis,
+        u_next_up,
+        u_next_dn,
+        e_n_up,
+        e_n_dn,
+        state.w_up.copy(),
+        state.w_dn.copy(),
+        u_next_up - u_curr_up,
+        u_next_dn - u_curr_dn,
+        u_min,
+        u_max,
+        method="wiener",
+    )
+
+
+def _adaptive_qilc_step_half(
+    u_curr: np.ndarray,
+    e_n: np.ndarray,
+    e_prev: np.ndarray,
+    du_prev: Optional[np.ndarray],
+    u_min: float,
+    u_max: float,
+    f_mod: float,
+    n_arb: int,
+    fc_hz: float = 300.0,
+) -> np.ndarray:
+    """单程半周期无参数自适应步长 Q-ILC（割线 Barzilai-Borwein 步长 + 4 阶零相位 Q 滤波）。"""
+    n_half = len(u_curr)
+    span = max(float(u_max - u_min), 1e-9)
+    alpha = 0.70
+    if du_prev is not None and np.any(e_prev):
+        de = e_prev - e_n
+        denom = float(np.dot(de, de))
+        if denom > 1e-10:
+            est = float(np.dot(du_prev / span, de)) / denom
+            if est > 0.0:
+                alpha = float(np.clip(est, 0.35, 0.85))
+
+    fs_grid = max(float(n_arb) * float(f_mod), 1.0)
+    freqs = np.fft.rfftfreq(n_half, d=1.0 / fs_grid)
+    q_lp = 1.0 / (1.0 + (freqs / max(float(fc_hz), 10.0)) ** 4)
+    du = alpha * span * np.fft.irfft(q_lp * np.fft.rfft(e_n), n=n_half)
+    return np.clip(u_curr + du, u_min, u_max)
+
+
+def compute_adaptive_qilc_next_waveform(
+    state: SNAPIDState,
+    analysis: CycleNonlinearityResult,
+    u_min: float,
+    u_max: float,
+    fc_hz: float = 300.0,
+) -> SNAPIDState:
+    """无参数自适应步长频域 Q-ILC（无需手调增益 K / 学习率 / 热滞后参数）。"""
+    n_half = state.n_arb // 2
+    u_curr_up = state.u_period[:n_half]
+    u_curr_dn = state.u_period[n_half:]
+
+    e_n_up = _resample_roi_error_to_half_grid(analysis.up, analysis.roi_ratio, n_half)
+    e_n_dn = _resample_roi_error_to_half_grid(analysis.down, analysis.roi_ratio, n_half)
+
+    u_next_up = _adaptive_qilc_step_half(
+        u_curr_up, e_n_up, state.e_prev1_up, state.du_prev_up,
+        u_min, u_max, analysis.f_mod, state.n_arb, fc_hz=fc_hz,
+    )
+    u_next_dn = _adaptive_qilc_step_half(
+        u_curr_dn, e_n_dn, state.e_prev1_dn, state.du_prev_dn,
+        u_min, u_max, analysis.f_mod, state.n_arb, fc_hz=fc_hz,
+    )
+    return _finalize_ilc_state(
+        state,
+        analysis,
+        u_next_up,
+        u_next_dn,
+        e_n_up,
+        e_n_dn,
+        state.w_up.copy(),
+        state.w_dn.copy(),
+        u_next_up - u_curr_up,
+        u_next_dn - u_curr_dn,
+        u_min,
+        u_max,
+        method="qilc",
     )
 
 

@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.16"
-APP_UPDATED_AT = "2026-12-01"
+APP_VERSION = "v1.17"
+APP_UPDATED_AT = "2026-12-09"
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,19 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.17",
+        date="2026-12-09",
+        category="算法突破",
+        title="新增理想三角波预插值、多周期相干平均与维纳反卷积/自适应 Q-ILC（冲刺 <10 MHz）",
+        highlights=(
+            "根除“24ms/73ms 假坑”：新增【理想三角波预插值】开关（默认开启），仅采用示波器 CH2 谷/峰精确时间锚点并配合理想线性斜坡进行 PI 反演，彻底规避 DPO3052 8-bit ADC 在 1.2500 V 中点量化偏置把虚假台阶刻入 u1 的问题。",
+            "抑制随机噪声：新增【多周期平均】开关（默认开启），自动提取 CH2 同步数据中所有完整内部周期（如 7~9 个周期）对瞬时光频与拍频做等相位平均，随机噪声方差下降约 3 倍。",
+            "新增两代高效迭代算法与下拉选择：默认推荐【维纳反卷积 ILC (推荐<10MHz)】（基于实测热滞后 τ_th=1.7 ms 做频域相位超前反卷积+4 阶零相位低通，数字孪生下 3~5 轮即可压至 <10 MHz）；另有【自适应步长 Q-ILC (无参)】自动估计割线步长，原有【PI-SNAPID】默认增益 K 同步调优至 0.65。",
+            "非线性校正图像与日志新增 MHz 级 RMS 光频误差显示，直接对齐 <10 MHz 验收目标。",
+        ),
+        modules=("qcl_tool/nonlinearity.py", "qcl_tool/app.py", "qcl_tool/changelog.py", "qcl_tool/launcher.py"),
+    ),
     VersionEntry(
         version="v1.16",
         date="2026-12-01",

@@ -17,7 +17,7 @@ import re
 import sys
 
 SHELL_VERSION = "1.0"
-BUNDLED_VERSION = "v1.13"
+BUNDLED_VERSION = "v1.17"
 
 
 def _parse_ver(ver: str) -> tuple[int, ...]:
