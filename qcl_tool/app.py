@@ -274,7 +274,7 @@ class QCLAnalyzerApp:
         self.var_nl_roi = tk.StringVar(value="80")
         self.var_nl_umin = tk.StringVar(value="1.19")
         self.var_nl_umax = tk.StringVar(value="1.34")
-        self.var_nl_algo = tk.StringVar(value="维纳反卷积 ILC (推荐<10MHz)")
+        self.var_nl_algo = tk.StringVar(value="维纳反卷积 ILC")
         self.var_nl_tau_th = tk.StringVar(value="1.7")
         self.var_nl_ideal_tri = tk.BooleanVar(value=True)
         self.var_nl_multi_cycle = tk.BooleanVar(value=True)
@@ -425,7 +425,7 @@ class QCLAnalyzerApp:
         self.notebook.add(self.tab_hp, text="  高通滤波  ")
         self.notebook.add(self.tab_bp, text="  带通滤波  ")
         self.notebook.add(self.tab_hilbert, text="  希尔伯特相位  ")
-        self.notebook.add(self.tab_nl, text="  非线性校正 (PI-SNAPID)  ")
+        self.notebook.add(self.tab_nl, text="  非线性校正  ")
         self.notebook.add(self.tab_pred, text="  矫正效果预估  ")
         self.notebook.add(self.tab_changelog, text="  版本更新说明  ")
 
@@ -557,7 +557,7 @@ class QCLAnalyzerApp:
         )
         ttk.Button(b4, text="保存相位数据 (.csv)", command=self._save_hilbert_csv).pack(side=tk.RIGHT)
 
-        # ---- Tab 5: 非线性校正 (Wiener ILC / Q-ILC / PI-SNAPID) ----
+        # ---- Tab 5: 非线性校正 ----
         b5 = self.tab_nl.ctrl_bar
         r1 = ttk.Frame(b5)
         r1.pack(fill=tk.X, pady=(0, 4))
@@ -579,36 +579,48 @@ class QCLAnalyzerApp:
         r2 = ttk.Frame(b5)
         r2.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(r2, text="迭代算法:").pack(side=tk.LEFT)
-        ttk.Combobox(
+        self.cmb_nl_algo = ttk.Combobox(
             r2,
             textvariable=self.var_nl_algo,
             values=(
-                "维纳反卷积 ILC (推荐<10MHz)",
-                "自适应步长 Q-ILC (无参)",
-                "PI-SNAPID (原论文)",
+                "维纳反卷积 ILC",
+                "自适应步长 Q-ILC",
+                "PI-SNAPID",
             ),
             state="readonly",
-            width=26,
-        ).pack(side=tk.LEFT, padx=(4, 10))
-        ttk.Label(r2, text="Wiener热滞后τ_th(ms):").pack(side=tk.LEFT)
-        ttk.Entry(r2, textvariable=self.var_nl_tau_th, width=5).pack(side=tk.LEFT, padx=(2, 10))
-        ttk.Checkbutton(r2, text="理想三角波预插值(抗ADC偏置)", variable=self.var_nl_ideal_tri).pack(
-            side=tk.LEFT, padx=(0, 10)
+            width=16,
         )
-        ttk.Checkbutton(r2, text="多周期平均(降噪)", variable=self.var_nl_multi_cycle).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
+        self.cmb_nl_algo.pack(side=tk.LEFT, padx=(4, 10))
+        self.cmb_nl_algo.bind("<<ComboboxSelected>>", self._update_nl_algo_params)
+
+        self.nl_algo_param_host = ttk.Frame(r2)
+        self.nl_algo_param_host.pack(side=tk.LEFT)
+
+        self.nl_frame_wiener = ttk.Frame(self.nl_algo_param_host)
+        ttk.Label(self.nl_frame_wiener, text="热滞后 τ_th(ms):").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_wiener, textvariable=self.var_nl_tau_th, width=5).pack(side=tk.LEFT, padx=(2, 8))
+
+        self.nl_frame_qilc = ttk.Frame(self.nl_algo_param_host)
+        ttk.Label(self.nl_frame_qilc, text="自动估计步长（无需手调参数）", foreground="#4B5563").pack(side=tk.LEFT)
+
+        self.nl_frame_snapid = ttk.Frame(self.nl_algo_param_host)
+        ttk.Label(self.nl_frame_snapid, text="增益 K:").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_kgain, width=5).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Label(self.nl_frame_snapid, text="η1(P):").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta1, width=5).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(self.nl_frame_snapid, text="η2(I):").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta2, width=5).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(self.nl_frame_snapid, text="η3(D):").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta3, width=5).pack(side=tk.LEFT, padx=(2, 6))
 
         r3 = ttk.Frame(b5)
         r3.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(r3, text="SNAPID K:").pack(side=tk.LEFT)
-        ttk.Entry(r3, textvariable=self.var_nl_kgain, width=5).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Label(r3, text="η1(P):").pack(side=tk.LEFT)
-        ttk.Entry(r3, textvariable=self.var_nl_eta1, width=5).pack(side=tk.LEFT, padx=(2, 6))
-        ttk.Label(r3, text="η2(I):").pack(side=tk.LEFT)
-        ttk.Entry(r3, textvariable=self.var_nl_eta2, width=5).pack(side=tk.LEFT, padx=(2, 6))
-        ttk.Label(r3, text="η3(D):").pack(side=tk.LEFT)
-        ttk.Entry(r3, textvariable=self.var_nl_eta3, width=5).pack(side=tk.LEFT, padx=(2, 10))
+        ttk.Checkbutton(r3, text="理想三角波预插值(抗ADC偏置)", variable=self.var_nl_ideal_tri).pack(
+            side=tk.LEFT, padx=(0, 10)
+        )
+        ttk.Checkbutton(r3, text="多周期平均(降噪)", variable=self.var_nl_multi_cycle).pack(
+            side=tk.LEFT, padx=(0, 10)
+        )
         ttk.Label(r3, text="点数:").pack(side=tk.LEFT)
         ttk.Entry(r3, textvariable=self.var_nl_narb, width=6).pack(side=tk.LEFT, padx=(2, 8))
         ttk.Label(r3, text="AFG频率:").pack(side=tk.LEFT)
@@ -635,6 +647,7 @@ class QCLAnalyzerApp:
         ttk.Button(r4, text="导出 DG900 波形", style="Accent.TButton", command=self.export_nl_dg900).pack(
             side=tk.RIGHT
         )
+        self._update_nl_algo_params()
 
         # ---- Tab 7: 矫正效果预估 ----
         b7 = self.tab_pred.ctrl_bar
@@ -1501,8 +1514,20 @@ class QCLAnalyzerApp:
         self._dirty_tabs["pred"] = True
         self._draw_nl()
 
+    def _update_nl_algo_params(self, _event=None) -> None:
+        self.nl_frame_wiener.pack_forget()
+        self.nl_frame_qilc.pack_forget()
+        self.nl_frame_snapid.pack_forget()
+        algo = self.var_nl_algo.get().strip()
+        if "维纳反卷积" in algo:
+            self.nl_frame_wiener.pack(side=tk.LEFT)
+        elif "Q-ILC" in algo:
+            self.nl_frame_qilc.pack(side=tk.LEFT)
+        else:
+            self.nl_frame_snapid.pack(side=tk.LEFT)
+
     def _reset_nl_hyperparams(self) -> None:
-        self.var_nl_algo.set("维纳反卷积 ILC (推荐<10MHz)")
+        self.var_nl_algo.set("维纳反卷积 ILC")
         self.var_nl_tau_th.set("1.7")
         self.var_nl_ideal_tri.set(True)
         self.var_nl_multi_cycle.set(True)
@@ -1512,9 +1537,10 @@ class QCLAnalyzerApp:
         self.var_nl_eta3.set("0.01")
         self.var_nl_narb.set("5000")
         self.var_nl_afg_freq.set("50000")
+        self._update_nl_algo_params()
         self.log(
             "【非线性校正】已恢复默认参数：维纳反卷积 ILC (τ_th=1.7 ms)，理想三角波预插值+多周期平均开启，"
-            "SNAPID K=0.65 / η=(0.08, 0.95, 0.01)，5000 点，AFG 50000。"
+            "5000 点，AFG 50000。"
         )
 
     def run_nl_snapid_next(self) -> None:
@@ -1589,13 +1615,13 @@ class QCLAnalyzerApp:
         self.snapid_state = None
         self.nl_prediction = None
         self.var_nl_stage.set("已重置迭代" if self.nl_analysis else "未分析")
-        self.log("【非线性校正】已重置 SNAPID 迭代状态。")
+        self.log("【非线性校正】已重置迭代状态。")
         self._dirty_tabs["pred"] = True
         self._draw_nl()
 
     def export_nl_dg900(self) -> None:
         if self.snapid_state is None:
-            messagebox.showinfo("提示", "请先运行预插值或 SNAPID 迭代生成驱动波形后再导出。", parent=self.root)
+            messagebox.showinfo("提示", "请先运行预插值或迭代计算生成驱动波形后再导出。", parent=self.root)
             return
 
         try:

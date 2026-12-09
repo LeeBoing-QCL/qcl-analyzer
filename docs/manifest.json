@@ -1,14 +1,29 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v1.17",
+  "version": "v1.18",
   "updated_at": "2026-12-09",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v1.17.zip",
-  "sha256": "4844248fb96ae876b654b2846c7c1c78067258fd6fda7192039c8450577250e6",
-  "size_bytes": 110148,
+  "zip_path": "updates/qcl_tool_v1.18.zip",
+  "sha256": "f725e27bda245a4cf4085530a946a9037aefb34aba3d6957576bc474c866ba20",
+  "size_bytes": 110520,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v1.18",
+      "date": "2026-12-09",
+      "category": "体验优化",
+      "title": "精简【非线性校正】选项卡标题与算法名称，按所选算法动态显示专属参数",
+      "highlights": [
+        "将选项卡标题由【非线性校正 (PI-SNAPID)】简化为【非线性校正】，同步清理重置与导出提示中的旧 SNAPID 字样。",
+        "算法选择框去除括号补充文字，精简为【维纳反卷积 ILC】【自适应步长 Q-ILC】【PI-SNAPID】三项。",
+        "参数区改为按所选算法动态切换：选维纳反卷积 ILC 仅显示热滞后 τ_th(ms)；选自适应步长 Q-ILC 不再展示多余手动调参框；仅在选 PI-SNAPID 时展示增益 K 与学习率 η1/η2/η3。"
+      ],
+      "modules": [
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v1.17",
       "date": "2026-12-09",

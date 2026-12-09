@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.17"
+APP_VERSION = "v1.18"
 APP_UPDATED_AT = "2026-12-09"
 
 
@@ -27,6 +27,18 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.18",
+        date="2026-12-09",
+        category="体验优化",
+        title="精简【非线性校正】选项卡标题与算法名称，按所选算法动态显示专属参数",
+        highlights=(
+            "将选项卡标题由【非线性校正 (PI-SNAPID)】简化为【非线性校正】，同步清理重置与导出提示中的旧 SNAPID 字样。",
+            "算法选择框去除括号补充文字，精简为【维纳反卷积 ILC】【自适应步长 Q-ILC】【PI-SNAPID】三项。",
+            "参数区改为按所选算法动态切换：选维纳反卷积 ILC 仅显示热滞后 τ_th(ms)；选自适应步长 Q-ILC 不再展示多余手动调参框；仅在选 PI-SNAPID 时展示增益 K 与学习率 η1/η2/η3。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.17",
         date="2026-12-09",

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QCL 干涉与光谱信号分析工具 v1.17 | 官方网站</title>
+  <title>QCL 干涉与光谱信号分析工具 v1.18 | 官方网站</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -260,7 +260,7 @@
   <header class="hero">
     <div class="container">
       <div class="hero-top">
-        <span class="pill">当前版本：v1.17</span>
+        <span class="pill">当前版本：v1.18</span>
         <span class="pill">更新日期：2026-12-09</span>
         <span class="pill">底座要求：v1.0</span>
         <span class="pill">Windows 64-bit 绿色单文件</span>
@@ -274,8 +274,8 @@
         <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
           下载最新版底座安装包 (.exe)
         </a>
-        <a class="btn btn-secondary" href="updates/qcl_tool_v1.17.zip">
-          下载 v1.17 热更新包 (107.6 KB)
+        <a class="btn btn-secondary" href="updates/qcl_tool_v1.18.zip">
+          下载 v1.18 热更新包 (107.9 KB)
         </a>
         <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
           查看版本清单 (manifest.json)
@@ -285,7 +285,7 @@
         </a>
       </div>
       <div class="meta-strip">
-        在线热更新校验 SHA-256：<code>4844248fb96ae876b654b2846c7c1c78067258fd6fda7192039c8450577250e6</code> &nbsp;|&nbsp; 共发布 <strong>18</strong> 个历史版本
+        在线热更新校验 SHA-256：<code>f725e27bda245a4cf4085530a946a9037aefb34aba3d6957576bc474c866ba20</code> &nbsp;|&nbsp; 共发布 <strong>19</strong> 个历史版本
       </div>
     </div>
   </header>
@@ -334,16 +334,33 @@
 
     <section>
       <div class="changelog-bar">
-        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.17）</h2>
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.18）</h2>
         <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
       </div>
       <div id="releaseList">
-        <article class="release-card is-latest" data-version="v1.17">
+        <article class="release-card is-latest" data-version="v1.18">
           <div class="release-head">
             <div class="release-title-wrap">
-              <span class="badge latest">v1.17</span>
-              <span class="cat">算法突破</span>
+              <span class="badge latest">v1.18</span>
+              <span class="cat">体验优化</span>
               <span class="tag-latest">当前最新版</span>
+              <h3>精简【非线性校正】选项卡标题与算法名称，按所选算法动态显示专属参数</h3>
+            </div>
+            <time class="release-date">2026-12-09</time>
+          </div>
+          <ul class="release-notes">
+            <li>将选项卡标题由【非线性校正 (PI-SNAPID)】简化为【非线性校正】，同步清理重置与导出提示中的旧 SNAPID 字样。</li>
+            <li>算法选择框去除括号补充文字，精简为【维纳反卷积 ILC】【自适应步长 Q-ILC】【PI-SNAPID】三项。</li>
+            <li>参数区改为按所选算法动态切换：选维纳反卷积 ILC 仅显示热滞后 τ_th(ms)；选自适应步长 Q-ILC 不再展示多余手动调参框；仅在选 PI-SNAPID 时展示增益 K 与学习率 η1/η2/η3。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/app.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.17">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.17</span>
+              <span class="cat">算法突破</span>
+              
               <h3>新增理想三角波预插值、多周期相干平均与维纳反卷积/自适应 Q-ILC（冲刺 &lt;10 MHz）</h3>
             </div>
             <time class="release-date">2026-12-09</time>
