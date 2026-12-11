@@ -77,11 +77,15 @@ class HilbertResult:
 
 @dataclass
 class HilbertROIView:
-    """希尔伯特相位的仅 ROI 区间视图结果（去除折返过渡区并逐段去斜坡）。"""
+    """希尔伯特相位的仅 ROI 区间无缝拼接、全局去斜坡与非线性度重算结果。"""
 
     segments: list[Tuple[int, int]]
-    phi_unwrap_roi: np.ndarray
-    phi_unramp_roi: np.ndarray
+    seam_indices: list[int]
+    t_stitched: np.ndarray
+    phi_wrap_stitched: np.ndarray
+    phi_unwrap_stitched: np.ndarray
+    phi_ramp_stitched: np.ndarray
+    phi_unramp_stitched: np.ndarray
     max_nl_pct: float
     rms_nl_pct: float
     used_ch2: bool
@@ -716,8 +720,9 @@ def compute_hilbert_roi_view(
     roi_ratio: float = 0.80,
     ch2_full: Optional[np.ndarray] = None,
     seg_start: int = 0,
+    phi_wrap: Optional[np.ndarray] = None,
 ) -> HilbertROIView:
-    """按半周期折返点提取希尔伯特相位的 ROI 区间（剔除折返过渡区并逐段重新去斜坡）。"""
+    """按半周期折返点剔除过渡区，并将各段 ROI 无缝拼接后重新拟合去斜坡与计算非线性度。"""
     n = len(phi_unwrap)
     roi_r = float(np.clip(roi_ratio, 0.30, 0.98))
     fs_f = max(float(fs), 1.0)
@@ -801,36 +806,77 @@ def compute_hilbert_roi_view(
             segments.append((r0, r1))
         else:
             segments.append((0, n))
+    elif not segments and n > 0:
+        segments.append((0, n))
 
-    phi_unwrap_roi = np.full(n, np.nan, dtype=np.float64)
-    phi_unramp_roi = np.full(n, np.nan, dtype=np.float64)
+    if not segments:
+        empty = np.array([], dtype=np.float64)
+        return HilbertROIView(
+            segments=[],
+            seam_indices=[],
+            t_stitched=empty,
+            phi_wrap_stitched=empty,
+            phi_unwrap_stitched=empty,
+            phi_ramp_stitched=empty,
+            phi_unramp_stitched=empty,
+            max_nl_pct=0.0,
+            rms_nl_pct=0.0,
+            used_ch2=used_ch2,
+            roi_ratio=roi_r,
+        )
 
-    total_weight = 0.0
-    max_nl_weighted = 0.0
-    rms_nl_weighted = 0.0
+    parts_unwrap: list[np.ndarray] = []
+    parts_wrap: list[np.ndarray] = []
+    seam_indices: list[int] = []
+    cursor = 0
+    prev_end: Optional[float] = None
+    has_wrap = phi_wrap is not None and len(phi_wrap) == n
+
     for r0, r1 in segments:
-        seg = np.asarray(phi_unwrap[r0:r1], dtype=np.float64)
-        phi_unwrap_roi[r0:r1] = seg
-        x_seg = np.arange(len(seg), dtype=np.float64)
-        unramp_seg = seg - np.polyval(np.polyfit(x_seg, seg, 1), x_seg)
-        phi_unramp_roi[r0:r1] = unramp_seg
+        seg = np.asarray(phi_unwrap[r0:r1], dtype=np.float64).copy()
+        if prev_end is None:
+            seg = seg - seg[0]
+        else:
+            step = float(np.median(np.diff(seg[: min(20, len(seg))]))) if len(seg) > 1 else 0.0
+            seg = seg - seg[0] + (prev_end + step)
+            seam_indices.append(cursor)
+        prev_end = float(seg[-1])
+        parts_unwrap.append(seg)
+        if has_wrap:
+            parts_wrap.append(np.asarray(phi_wrap[r0:r1], dtype=np.float64))
+        cursor += len(seg)
 
-        span_phi = float(np.max(seg) - np.min(seg))
-        if span_phi > 0.0:
-            seg_len = float(len(seg))
-            seg_max_pct = float(np.max(np.abs(unramp_seg)) / span_phi * 100.0)
-            seg_rms_pct = float(np.sqrt(np.mean(unramp_seg ** 2)) / span_phi * 100.0)
-            max_nl_weighted += seg_len * seg_max_pct
-            rms_nl_weighted += seg_len * seg_rms_pct
-            total_weight += seg_len
+    phi_unwrap_stitched = np.concatenate(parts_unwrap)
+    if has_wrap:
+        phi_wrap_stitched = np.concatenate(parts_wrap)
+    else:
+        phi_wrap_stitched = np.angle(np.exp(1j * phi_unwrap_stitched))
 
-    max_nl_pct = (max_nl_weighted / total_weight) if total_weight > 0.0 else 0.0
-    rms_nl_pct = (rms_nl_weighted / total_weight) if total_weight > 0.0 else 0.0
+    n_stitched = len(phi_unwrap_stitched)
+    t_stitched = np.arange(n_stitched, dtype=np.float64) / fs_f
+    x = np.arange(n_stitched, dtype=np.float64)
+    if n_stitched >= 2:
+        phi_ramp_stitched = np.polyval(np.polyfit(x, phi_unwrap_stitched, 1), x)
+    else:
+        phi_ramp_stitched = phi_unwrap_stitched.copy()
+    phi_unramp_stitched = phi_unwrap_stitched - phi_ramp_stitched
+
+    span_phi = float(np.max(phi_unwrap_stitched) - np.min(phi_unwrap_stitched))
+    if span_phi > 0.0:
+        max_nl_pct = float(np.max(np.abs(phi_unramp_stitched)) / span_phi * 100.0)
+        rms_nl_pct = float(np.sqrt(np.mean(phi_unramp_stitched ** 2)) / span_phi * 100.0)
+    else:
+        max_nl_pct = 0.0
+        rms_nl_pct = 0.0
 
     return HilbertROIView(
         segments=segments,
-        phi_unwrap_roi=phi_unwrap_roi,
-        phi_unramp_roi=phi_unramp_roi,
+        seam_indices=seam_indices,
+        t_stitched=t_stitched,
+        phi_wrap_stitched=phi_wrap_stitched,
+        phi_unwrap_stitched=phi_unwrap_stitched,
+        phi_ramp_stitched=phi_ramp_stitched,
+        phi_unramp_stitched=phi_unramp_stitched,
         max_nl_pct=max_nl_pct,
         rms_nl_pct=rms_nl_pct,
         used_ch2=used_ch2,

@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.19"
+APP_VERSION = "v1.20"
 APP_UPDATED_AT = "2026-12-11"
 
 
@@ -27,6 +27,18 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.20",
+        date="2026-12-11",
+        category="体验优化",
+        title="【希尔伯特相位】ROI 模式升级为无缝拼接重拟合，并支持导出拼接相位数据",
+        highlights=(
+            "开启【仅显示ROI区间(去折返区)】后，自动剔除折返过渡区并将所有保留的 ROI 片段首尾斜率连续无缝拼接，随后在整段拼接曲线上重新进行全局最小二乘线性拟合 Unramp 与非线性度重算。",
+            "【解包裹相位】与【Unramp 后相位】改用拼接后连续有效时间轴展示，并用淡灰虚线标出片段拼接位置。",
+            "在 ROI 模式下点击【保存相位数据 (.csv)】时，自动同步导出拼接重拟合后的 wrap/unwrap/unramp 三个 CSV 文件。",
+        ),
+        modules=("qcl_tool/signal_processing.py", "qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.19",
         date="2026-12-11",

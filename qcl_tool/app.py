@@ -186,6 +186,7 @@ class QCLAnalyzerApp:
         self.bp_band: Optional[tuple[float, float]] = None
         self.hilbert_result: Optional[HilbertResult] = None
         self.hilbert_f_inst: Optional[np.ndarray] = None
+        self.hilbert_roi_view: Optional[HilbertROIView] = None
         self.ch2_override: Optional[tuple[str, np.ndarray]] = None
         self.nl_analysis: Optional[CycleNonlinearityResult] = None
         self.snapid_state: Optional[SNAPIDState] = None
@@ -582,7 +583,7 @@ class QCLAnalyzerApp:
         )
         ttk.Label(
             self.hilbert_roi_param_frame,
-            text="（按半周期折返自动剔除两端过渡区，并逐段重新去斜坡）",
+            text="（剔除折返区并将各段 ROI 无缝拼接后重新拟合去斜坡）",
             foreground="#4B5563",
         ).pack(side=tk.LEFT)
         self._sync_hilbert_roi_controls()
@@ -1039,6 +1040,7 @@ class QCLAnalyzerApp:
         except Exception as exc:
             self.hilbert_result = None
             self.hilbert_f_inst = None
+            self.hilbert_roi_view = None
             if silent_error:
                 self.log(f"[希尔伯特跳过] {exc}")
             else:
@@ -1047,6 +1049,7 @@ class QCLAnalyzerApp:
 
         self.hilbert_result = res
         self.hilbert_f_inst = f_inst
+        self.hilbert_roi_view = None
         self.log(f"【希尔伯特 ({src_label})】非线性度 = {res.nonlinearity * 100:.4f} %")
         return True
 
@@ -1398,7 +1401,9 @@ class QCLAnalyzerApp:
                 roi_ratio=roi_pct / 100.0,
                 ch2_full=self._get_active_ch2(),
                 seg_start=max(0, start_idx - 1),
+                phi_wrap=res.phi_wrap,
             )
+        self.hilbert_roi_view = roi_view
 
         ax1 = fig.add_subplot(4, 1, 1)
         ax1.plot(res.t, res.sig_in, color="#0072BD", linewidth=1.0)
@@ -1428,16 +1433,23 @@ class QCLAnalyzerApp:
         ax2.set_xlabel("Time (s)")
         ax2.grid(True, alpha=0.35)
 
-        ax3 = fig.add_subplot(4, 1, 3, sharex=ax1)
         if roi_view is not None:
-            ax3.plot(res.t, roi_view.phi_unwrap_roi, color="#D95319", linewidth=1.0)
-            ax3.set_title(f"解包裹相位 φ_unwrap（仅 ROI {roi_pct:g}% 区间，共 {len(roi_view.segments)} 段）")
-            nl_text = f"ROI 峰值非线性度 = {roi_view.max_nl_pct:.4f} % | RMS = {roi_view.rms_nl_pct:.4f} %"
+            ax3 = fig.add_subplot(4, 1, 3)
+            ax3.plot(roi_view.t_stitched, roi_view.phi_unwrap_stitched, color="#D95319", linewidth=1.0)
+            for idx_s in roi_view.seam_indices:
+                if 0 <= idx_s < len(roi_view.t_stitched):
+                    ax3.axvline(roi_view.t_stitched[idx_s], color="#9CA3AF", linestyle=":", linewidth=0.8)
+            ax3.set_title(
+                f"解包裹相位 φ_unwrap（ROI {roi_pct:g}% 拼接，共 {len(roi_view.t_stitched):,} 点 / {len(roi_view.segments)} 段）"
+            )
+            ax3.set_xlabel("拼接后有效时间 (s)")
+            nl_text = f"ROI 拼接非线性度 = {roi_view.max_nl_pct:.4f} % | RMS = {roi_view.rms_nl_pct:.4f} %"
         else:
+            ax3 = fig.add_subplot(4, 1, 3, sharex=ax1)
             ax3.plot(res.t, res.phi_unwrap, color="#D95319", linewidth=1.0)
             ax3.set_title("解包裹相位 φ_unwrap（含线性斜坡）")
+            ax3.set_xlabel("Time (s)")
             nl_text = f"非线性度 = {res.nonlinearity * 100:.4f} %"
-        ax3.set_xlabel("Time (s)")
         ax3.set_ylabel("Phase (rad)")
         ax3.text(
             0.02,
@@ -1449,18 +1461,24 @@ class QCLAnalyzerApp:
         )
         ax3.grid(True, alpha=0.35)
 
-        ax4 = fig.add_subplot(4, 1, 4, sharex=ax1)
         if roi_view is not None:
-            ax4.plot(res.t, roi_view.phi_unramp_roi, color="#009E73", linewidth=1.0)
-            ax4.set_title(f"Unramp 后相位（仅 ROI {roi_pct:g}% 区间，逐段去斜坡）")
+            ax4 = fig.add_subplot(4, 1, 4, sharex=ax3)
+            ax4.plot(roi_view.t_stitched, roi_view.phi_unramp_stitched, color="#009E73", linewidth=1.0)
+            for idx_s in roi_view.seam_indices:
+                if 0 <= idx_s < len(roi_view.t_stitched):
+                    ax4.axvline(roi_view.t_stitched[idx_s], color="#9CA3AF", linestyle=":", linewidth=0.8)
+            ax4.set_title(f"Unramp 后相位（ROI {roi_pct:g}% 拼接后重新最小二乘去斜坡）")
+            ax4.set_xlabel("拼接后有效时间 (s)")
+            roi_suffix = f"，ROI拼接={roi_pct:g}%({len(roi_view.t_stitched):,}点)"
         else:
+            ax4 = fig.add_subplot(4, 1, 4, sharex=ax1)
             ax4.plot(res.t, res.phi_unramp, color="#009E73", linewidth=1.0)
             ax4.set_title("Unramp 后相位（扣除最小二乘线性斜坡）")
-        ax4.set_xlabel("Time (s)")
+            ax4.set_xlabel("Time (s)")
+            roi_suffix = ""
         ax4.set_ylabel("Phase (rad)")
         ax4.grid(True, alpha=0.35)
 
-        roi_suffix = f"，仅ROI={roi_pct:g}%" if roi_view is not None else ""
         fig.suptitle(
             f"【希尔伯特相位解调】输入：{res.source_label}，起始点={start_idx}，点数={len(res.sig_in):,}，fs={fs/1000:g} kS/s{roi_suffix}"
         )
@@ -2137,19 +2155,38 @@ class QCLAnalyzerApp:
         if self.hilbert_result is None:
             messagebox.showinfo("提示", "当前没有可保存的希尔伯特相位数据。", parent=self.root)
             return
+        use_roi = bool(self.var_hilbert_roi_only.get()) and self.hilbert_roi_view is not None
+        if use_roi and self.hilbert_roi_view is not None:
+            rv = self.hilbert_roi_view
+            target = HilbertResult(
+                source_label=self.hilbert_result.source_label,
+                t=rv.t_stitched,
+                sig_in=np.array([], dtype=np.float64),
+                phi_wrap=rv.phi_wrap_stitched,
+                phi_unwrap=rv.phi_unwrap_stitched,
+                phi_ramp=rv.phi_ramp_stitched,
+                phi_unramp=rv.phi_unramp_stitched,
+                nonlinearity=rv.max_nl_pct / 100.0,
+            )
+            init_name = f"phi_roi{int(round(rv.roi_ratio * 100))}.csv"
+        else:
+            target = self.hilbert_result
+            init_name = "phi.csv"
+
         save_path = filedialog.asksaveasfilename(
             parent=self.root,
             title="选择希尔伯特相位文件前缀（自动保存 wrap/unwrap/unramp 三个 CSV）",
             initialdir=self._default_save_dir(),
-            initialfile="phi.csv",
+            initialfile=init_name,
             defaultextension=".csv",
             filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")],
         )
         if not save_path:
             return
         try:
-            p_wrap, p_unwrap, p_unramp = save_hilbert_triplet(save_path, self.hilbert_result)
-            self.log(f"✅ 相位文件保存完成：\n   {p_wrap}\n   {p_unwrap}\n   {p_unramp}")
+            p_wrap, p_unwrap, p_unramp = save_hilbert_triplet(save_path, target)
+            tag = f"（ROI拼接 {len(target.t):,} 点）" if use_roi else ""
+            self.log(f"✅ 相位文件保存完成{tag}：\n   {p_wrap}\n   {p_unwrap}\n   {p_unramp}")
         except Exception as exc:
             messagebox.showerror("保存失败", f"保存希尔伯特相位 CSV 失败：\n{exc}", parent=self.root)
 
