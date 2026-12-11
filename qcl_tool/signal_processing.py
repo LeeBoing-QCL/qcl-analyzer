@@ -75,6 +75,19 @@ class HilbertResult:
     nonlinearity: float
 
 
+@dataclass
+class HilbertROIView:
+    """希尔伯特相位的仅 ROI 区间视图结果（去除折返过渡区并逐段去斜坡）。"""
+
+    segments: list[Tuple[int, int]]
+    phi_unwrap_roi: np.ndarray
+    phi_unramp_roi: np.ndarray
+    max_nl_pct: float
+    rms_nl_pct: float
+    used_ch2: bool
+    roi_ratio: float
+
+
 def _is_float_row(parts: list[str]) -> bool:
     """判断逗号分隔的文本行是否为纯数值数据行。"""
     cleaned = [p.strip() for p in parts if p.strip() != ""]
@@ -666,6 +679,162 @@ def compute_hilbert_phase(
         phi_ramp=phi_ramp,
         phi_unramp=phi_unramp,
         nonlinearity=nonlinearity,
+    )
+
+
+def _find_local_extrema(
+    arr: np.ndarray,
+    win_half: int,
+    step: int,
+    min_sep: int,
+    mode: str = "min",
+) -> list[int]:
+    """在序列中步进搜索局部极值点并按最小间距去重。"""
+    n = len(arr)
+    if n < 5 or n <= 2 * win_half:
+        return []
+    found: list[int] = []
+    pick = np.argmin if mode == "min" else np.argmax
+    better = (lambda a, b: a < b) if mode == "min" else (lambda a, b: a > b)
+    for center in range(win_half, n - win_half, step):
+        lo = max(0, center - win_half)
+        hi = min(n, center + win_half)
+        idx = lo + int(pick(arr[lo:hi]))
+        if lo + 1 < idx < hi - 1:
+            if not found or (idx - found[-1]) > min_sep:
+                found.append(idx)
+            elif better(arr[idx], arr[found[-1]]):
+                found[-1] = idx
+    return found
+
+
+def compute_hilbert_roi_view(
+    phi_unwrap: np.ndarray,
+    f_inst: np.ndarray,
+    fs: float,
+    f_mod: float = 10.0,
+    roi_ratio: float = 0.80,
+    ch2_full: Optional[np.ndarray] = None,
+    seg_start: int = 0,
+) -> HilbertROIView:
+    """按半周期折返点提取希尔伯特相位的 ROI 区间（剔除折返过渡区并逐段重新去斜坡）。"""
+    n = len(phi_unwrap)
+    roi_r = float(np.clip(roi_ratio, 0.30, 0.98))
+    fs_f = max(float(fs), 1.0)
+    f_m = max(float(f_mod), 1e-6)
+    half_pts = max(20, int(round(fs_f / (2.0 * f_m))))
+    period_pts = 2 * half_pts
+    win_half = max(5, int(round(0.30 * half_pts)))
+    step = max(5, int(round(0.20 * half_pts)))
+
+    used_ch2 = False
+    raw_turns: list[int] = []
+    if ch2_full is not None and len(ch2_full) >= seg_start + n and n > 0:
+        pad_lo = max(0, int(seg_start) - half_pts)
+        pad_hi = min(len(ch2_full), int(seg_start) + n + half_pts)
+        ch2_pad = np.asarray(ch2_full[pad_lo:pad_hi], dtype=np.float64)
+        fc_smooth = min(max(20.0 * f_m, 200.0), 0.2 * fs_f)
+        if len(ch2_pad) >= 12 and 0.0 < fc_smooth < 0.5 * fs_f:
+            sos = design_butter_sos(2, fc_smooth, fs_f, "low")
+            u_sm = sosfiltfilt_zero_phase(sos, ch2_pad)
+        else:
+            u_sm = ch2_pad
+        min_same_sep = int(0.65 * period_pts)
+        valleys = _find_local_extrema(u_sm, win_half, step, min_same_sep, mode="min")
+        peaks = _find_local_extrema(u_sm, win_half, step, min_same_sep, mode="max")
+        merged = sorted(valleys + peaks)
+        raw_turns = [idx + pad_lo - int(seg_start) for idx in merged]
+        used_ch2 = True
+    else:
+        w = int(round(0.002 * fs_f))
+        if w > 1 and n >= 3:
+            if w % 2 == 0:
+                w += 1
+            w = min(w, n if n % 2 == 1 else n - 1)
+            pad = w // 2
+            padded = np.pad(np.asarray(f_inst, dtype=np.float64), (pad, pad), mode="edge")
+            f_sm = np.convolve(padded, np.ones(w, dtype=np.float64) / float(w), mode="valid")[:n]
+        else:
+            f_sm = np.asarray(f_inst, dtype=np.float64)
+        edge_guard = max(2, int(round(0.002 * fs_f)))
+        raw_turns = [
+            idx
+            for idx in _find_local_extrema(
+                f_sm, win_half, step, int(0.65 * half_pts), mode="min"
+            )
+            if edge_guard <= idx <= n - edge_guard
+        ]
+
+    # 按最小半周期间距去重，保留有序折返点
+    min_turn_sep = int(0.55 * half_pts)
+    turns: list[int] = []
+    for idx in sorted(raw_turns):
+        if -half_pts < idx < n + half_pts:
+            if not turns or (idx - turns[-1]) >= min_turn_sep:
+                turns.append(idx)
+
+    if not turns:
+        turns = [0, n]
+    else:
+        while turns[0] > 0:
+            turns.insert(0, turns[0] - half_pts)
+        while turns[-1] < n:
+            turns.append(turns[-1] + half_pts)
+
+    min_seg_len = max(20, int(0.15 * half_pts * roi_r))
+    segments: list[Tuple[int, int]] = []
+    for k in range(len(turns) - 1):
+        a, b = turns[k], turns[k + 1]
+        span = b - a
+        if span < 20:
+            continue
+        margin = int(round(span * (1.0 - roi_r) / 2.0))
+        r0 = max(0, a + margin)
+        r1 = min(n, b - margin)
+        if r1 - r0 >= min_seg_len:
+            segments.append((r0, r1))
+
+    if not segments and n >= 4:
+        margin = int(round(n * (1.0 - roi_r) / 2.0))
+        r0, r1 = max(0, margin), min(n, n - margin)
+        if r1 - r0 >= 2:
+            segments.append((r0, r1))
+        else:
+            segments.append((0, n))
+
+    phi_unwrap_roi = np.full(n, np.nan, dtype=np.float64)
+    phi_unramp_roi = np.full(n, np.nan, dtype=np.float64)
+
+    total_weight = 0.0
+    max_nl_weighted = 0.0
+    rms_nl_weighted = 0.0
+    for r0, r1 in segments:
+        seg = np.asarray(phi_unwrap[r0:r1], dtype=np.float64)
+        phi_unwrap_roi[r0:r1] = seg
+        x_seg = np.arange(len(seg), dtype=np.float64)
+        unramp_seg = seg - np.polyval(np.polyfit(x_seg, seg, 1), x_seg)
+        phi_unramp_roi[r0:r1] = unramp_seg
+
+        span_phi = float(np.max(seg) - np.min(seg))
+        if span_phi > 0.0:
+            seg_len = float(len(seg))
+            seg_max_pct = float(np.max(np.abs(unramp_seg)) / span_phi * 100.0)
+            seg_rms_pct = float(np.sqrt(np.mean(unramp_seg ** 2)) / span_phi * 100.0)
+            max_nl_weighted += seg_len * seg_max_pct
+            rms_nl_weighted += seg_len * seg_rms_pct
+            total_weight += seg_len
+
+    max_nl_pct = (max_nl_weighted / total_weight) if total_weight > 0.0 else 0.0
+    rms_nl_pct = (rms_nl_weighted / total_weight) if total_weight > 0.0 else 0.0
+
+    return HilbertROIView(
+        segments=segments,
+        phi_unwrap_roi=phi_unwrap_roi,
+        phi_unramp_roi=phi_unramp_roi,
+        max_nl_pct=max_nl_pct,
+        rms_nl_pct=rms_nl_pct,
+        used_ch2=used_ch2,
+        roi_ratio=roi_r,
     )
 
 

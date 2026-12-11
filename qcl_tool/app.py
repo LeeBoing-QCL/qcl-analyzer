@@ -34,11 +34,13 @@ if __package__ in (None, ""):
 
 from qcl_tool.signal_processing import (
     FilterResult,
+    HilbertROIView,
     HilbertResult,
     LoadedSignal,
     apply_buffered_bandpass,
     apply_buffered_filter,
     compute_hilbert_phase,
+    compute_hilbert_roi_view,
     compute_instantaneous_freq,
     compute_raw_segment,
     find_top_spectrum_peaks,
@@ -264,6 +266,8 @@ class QCLAnalyzerApp:
         # 希尔伯特参数
         self.var_hilbert_src = tk.StringVar(value="带通后信号")
         self.var_hilbert_sub2 = tk.StringVar(value="瞬时拍频 f_b(t)")
+        self.var_hilbert_roi_only = tk.BooleanVar(value=False)
+        self.var_hilbert_roi = tk.StringVar(value="80")
 
         # 非线性校正 (ILC / PI-SNAPID) 参数
         self.var_nl_ch2_status = tk.StringVar(value="未选CH2 (单通道估算)")
@@ -516,9 +520,11 @@ class QCLAnalyzerApp:
 
         # ---- Tab 5: 希尔伯特 ----
         b4 = self.tab_hilbert.ctrl_bar
-        ttk.Label(b4, text="输入源:").pack(side=tk.LEFT)
+        h_r1 = ttk.Frame(b4)
+        h_r1.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(h_r1, text="输入源:").pack(side=tk.LEFT)
         cmb_src = ttk.Combobox(
-            b4,
+            h_r1,
             textvariable=self.var_hilbert_src,
             values=("原始信号", "低通后信号", "高通后信号", "带通后信号"),
             state="readonly",
@@ -527,18 +533,18 @@ class QCLAnalyzerApp:
         cmb_src.pack(side=tk.LEFT, padx=(4, 8))
         cmb_src.bind("<<ComboboxSelected>>", lambda _e: self.update_hilbert_only())
 
-        ttk.Label(b4, text="带通(Hz):").pack(side=tk.LEFT)
-        ent_bpl = ttk.Entry(b4, textvariable=self.var_bp_low, width=7)
+        ttk.Label(h_r1, text="带通(Hz):").pack(side=tk.LEFT)
+        ent_bpl = ttk.Entry(h_r1, textvariable=self.var_bp_low, width=7)
         ent_bpl.pack(side=tk.LEFT, padx=(2, 2))
         ent_bpl.bind("<Return>", lambda _e: self.update_hilbert_only())
-        ttk.Label(b4, text="~").pack(side=tk.LEFT)
-        ent_bph = ttk.Entry(b4, textvariable=self.var_bp_high, width=7)
+        ttk.Label(h_r1, text="~").pack(side=tk.LEFT)
+        ent_bph = ttk.Entry(h_r1, textvariable=self.var_bp_high, width=7)
         ent_bph.pack(side=tk.LEFT, padx=(2, 8))
         ent_bph.bind("<Return>", lambda _e: self.update_hilbert_only())
 
-        ttk.Label(b4, text="子图2:").pack(side=tk.LEFT)
+        ttk.Label(h_r1, text="子图2:").pack(side=tk.LEFT)
         cmb_sub2 = ttk.Combobox(
-            b4,
+            h_r1,
             textvariable=self.var_hilbert_sub2,
             values=("瞬时拍频 f_b(t)", "包裹相位 φ_wrap"),
             state="readonly",
@@ -547,15 +553,39 @@ class QCLAnalyzerApp:
         cmb_sub2.pack(side=tk.LEFT, padx=(4, 8))
         cmb_sub2.bind("<<ComboboxSelected>>", lambda _e: self._draw_hilbert())
 
-        ttk.Button(b4, text="更新相位", style="Accent.TButton", command=self.update_hilbert_only).pack(
+        ttk.Button(h_r1, text="更新相位", style="Accent.TButton", command=self.update_hilbert_only).pack(
             side=tk.LEFT, padx=(0, 6)
         )
-        ttk.Button(b4, text="重置视图", command=self.tab_hilbert.reset_view).pack(side=tk.LEFT)
+        ttk.Button(h_r1, text="重置视图", command=self.tab_hilbert.reset_view).pack(side=tk.LEFT)
 
-        ttk.Button(b4, text="保存相位图片 (.png)", command=lambda: self._save_tab_png("hilbert")).pack(
+        ttk.Button(h_r1, text="保存相位图片 (.png)", command=lambda: self._save_tab_png("hilbert")).pack(
             side=tk.RIGHT, padx=(6, 0)
         )
-        ttk.Button(b4, text="保存相位数据 (.csv)", command=self._save_hilbert_csv).pack(side=tk.RIGHT)
+        ttk.Button(h_r1, text="保存相位数据 (.csv)", command=self._save_hilbert_csv).pack(side=tk.RIGHT)
+
+        h_r2 = ttk.Frame(b4)
+        h_r2.pack(fill=tk.X)
+        ttk.Checkbutton(
+            h_r2,
+            text="仅显示ROI区间(去折返区)",
+            variable=self.var_hilbert_roi_only,
+            command=self._on_hilbert_roi_changed,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        self.hilbert_roi_param_frame = ttk.Frame(h_r2)
+        ttk.Label(self.hilbert_roi_param_frame, text="ROI(%):").pack(side=tk.LEFT)
+        ent_hroi = ttk.Entry(self.hilbert_roi_param_frame, textvariable=self.var_hilbert_roi, width=5)
+        ent_hroi.pack(side=tk.LEFT, padx=(2, 6))
+        ent_hroi.bind("<Return>", lambda _e: self._on_hilbert_roi_changed())
+        ttk.Button(self.hilbert_roi_param_frame, text="应用ROI", command=self._on_hilbert_roi_changed).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Label(
+            self.hilbert_roi_param_frame,
+            text="（按半周期折返自动剔除两端过渡区，并逐段重新去斜坡）",
+            foreground="#4B5563",
+        ).pack(side=tk.LEFT)
+        self._sync_hilbert_roi_controls()
 
         # ---- Tab 5: 非线性校正 ----
         b5 = self.tab_nl.ctrl_bar
@@ -1316,6 +1346,26 @@ class QCLAnalyzerApp:
         self.tab_bp.canvas.draw_idle()
         self.tab_bp.toolbar.update()
 
+    def _sync_hilbert_roi_controls(self) -> None:
+        if self.var_hilbert_roi_only.get():
+            if self.hilbert_roi_param_frame.winfo_manager() != "pack":
+                self.hilbert_roi_param_frame.pack(side=tk.LEFT)
+        else:
+            self.hilbert_roi_param_frame.pack_forget()
+
+    def _on_hilbert_roi_changed(self) -> None:
+        self._sync_hilbert_roi_controls()
+        if self.var_hilbert_roi_only.get():
+            try:
+                roi_pct = float(self.var_hilbert_roi.get().strip())
+                if not (30.0 <= roi_pct <= 98.0):
+                    raise ValueError("ROI 百分比须设置在 30 ~ 98 之间")
+            except Exception as exc:
+                messagebox.showerror("ROI 参数错误", str(exc), parent=self.root)
+                return
+        if self.hilbert_result is not None:
+            self._draw_hilbert()
+
     def _draw_hilbert(self) -> None:
         fig = self.tab_hilbert.figure
         fig.clear()
@@ -1329,9 +1379,35 @@ class QCLAnalyzerApp:
         res = self.hilbert_result
         fs = self._safe_float(self.var_fs.get(), 50000.0)
         start_idx = int(self._safe_float(self.var_start_idx.get(), 1))
+        roi_only = bool(self.var_hilbert_roi_only.get())
+        roi_view: Optional[HilbertROIView] = None
+        roi_pct = 80.0
+        if roi_only:
+            roi_pct = float(np.clip(self._safe_float(self.var_hilbert_roi.get(), 80.0), 30.0, 98.0))
+            f_mod = self._safe_float(self.var_nl_fmod.get(), 10.0)
+            f_inst_arr = (
+                self.hilbert_f_inst
+                if self.hilbert_f_inst is not None
+                else compute_instantaneous_freq(res.phi_unwrap, fs, smooth_ms=0.5)
+            )
+            roi_view = compute_hilbert_roi_view(
+                res.phi_unwrap,
+                f_inst_arr,
+                fs=fs,
+                f_mod=f_mod,
+                roi_ratio=roi_pct / 100.0,
+                ch2_full=self._get_active_ch2(),
+                seg_start=max(0, start_idx - 1),
+            )
 
         ax1 = fig.add_subplot(4, 1, 1)
         ax1.plot(res.t, res.sig_in, color="#0072BD", linewidth=1.0)
+        if roi_view is not None and len(res.t) > 0:
+            for idx, (r0, r1) in enumerate(roi_view.segments):
+                t0 = res.t[r0]
+                t1 = res.t[min(r1 - 1, len(res.t) - 1)]
+                ax1.axvspan(t0, t1, color="#10B981", alpha=0.10, label=f"ROI {roi_pct:g}% 区间" if idx == 0 else None)
+            ax1.legend(loc="upper right", fontsize=8)
         ax1.set_title("希尔伯特输入信号（对照波形）")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
@@ -1346,18 +1422,27 @@ class QCLAnalyzerApp:
             ax2.plot(res.t, res.phi_wrap, color="#7E2F8E", linewidth=1.0)
             ax2.set_title("包裹相位 φ_wrap [-π, π]")
             ax2.set_ylabel("Phase (rad)")
+        if roi_view is not None and len(res.t) > 0:
+            for r0, r1 in roi_view.segments:
+                ax2.axvspan(res.t[r0], res.t[min(r1 - 1, len(res.t) - 1)], color="#10B981", alpha=0.10)
         ax2.set_xlabel("Time (s)")
         ax2.grid(True, alpha=0.35)
 
         ax3 = fig.add_subplot(4, 1, 3, sharex=ax1)
-        ax3.plot(res.t, res.phi_unwrap, color="#D95319", linewidth=1.0)
-        ax3.set_title("解包裹相位 φ_unwrap（含线性斜坡）")
+        if roi_view is not None:
+            ax3.plot(res.t, roi_view.phi_unwrap_roi, color="#D95319", linewidth=1.0)
+            ax3.set_title(f"解包裹相位 φ_unwrap（仅 ROI {roi_pct:g}% 区间，共 {len(roi_view.segments)} 段）")
+            nl_text = f"ROI 峰值非线性度 = {roi_view.max_nl_pct:.4f} % | RMS = {roi_view.rms_nl_pct:.4f} %"
+        else:
+            ax3.plot(res.t, res.phi_unwrap, color="#D95319", linewidth=1.0)
+            ax3.set_title("解包裹相位 φ_unwrap（含线性斜坡）")
+            nl_text = f"非线性度 = {res.nonlinearity * 100:.4f} %"
         ax3.set_xlabel("Time (s)")
         ax3.set_ylabel("Phase (rad)")
         ax3.text(
             0.02,
             0.88,
-            f"非线性度 = {res.nonlinearity * 100:.4f} %",
+            nl_text,
             transform=ax3.transAxes,
             fontsize=9.5,
             bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#D95319"),
@@ -1365,14 +1450,19 @@ class QCLAnalyzerApp:
         ax3.grid(True, alpha=0.35)
 
         ax4 = fig.add_subplot(4, 1, 4, sharex=ax1)
-        ax4.plot(res.t, res.phi_unramp, color="#009E73", linewidth=1.0)
-        ax4.set_title("Unramp 后相位（扣除最小二乘线性斜坡）")
+        if roi_view is not None:
+            ax4.plot(res.t, roi_view.phi_unramp_roi, color="#009E73", linewidth=1.0)
+            ax4.set_title(f"Unramp 后相位（仅 ROI {roi_pct:g}% 区间，逐段去斜坡）")
+        else:
+            ax4.plot(res.t, res.phi_unramp, color="#009E73", linewidth=1.0)
+            ax4.set_title("Unramp 后相位（扣除最小二乘线性斜坡）")
         ax4.set_xlabel("Time (s)")
         ax4.set_ylabel("Phase (rad)")
         ax4.grid(True, alpha=0.35)
 
+        roi_suffix = f"，仅ROI={roi_pct:g}%" if roi_view is not None else ""
         fig.suptitle(
-            f"【希尔伯特相位解调】输入：{res.source_label}，起始点={start_idx}，点数={len(res.sig_in):,}，fs={fs/1000:g} kS/s"
+            f"【希尔伯特相位解调】输入：{res.source_label}，起始点={start_idx}，点数={len(res.sig_in):,}，fs={fs/1000:g} kS/s{roi_suffix}"
         )
         fig.tight_layout(rect=(0, 0, 1, 0.96))
         self.tab_hilbert.canvas.draw_idle()

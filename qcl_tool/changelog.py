@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.18"
-APP_UPDATED_AT = "2026-12-09"
+APP_VERSION = "v1.19"
+APP_UPDATED_AT = "2026-12-11"
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.19",
+        date="2026-12-11",
+        category="新增功能",
+        title="【希尔伯特相位】新增可调 ROI 区间显示开关（默认 80%，自动剔除折返过渡区）",
+        highlights=(
+            "在【希尔伯特相位】选项卡新增【仅显示ROI区间(去折返区)】勾选开关，默认关闭保持原整段视图不变；勾选后动态展开【ROI(%)】输入框（默认 80%，支持 30~98% 自由调节）。",
+            "开启后自动基于同步 CH2 谷/峰或瞬时拍频谷点切分上/下扫半周期，在上两幅图中淡绿标注保留的 ROI 区间，在【解包裹相位】与【Unramp 后相位】两幅图中留白剔除两端热折返过渡区，并对每段 ROI 独立重新做最小二乘去斜坡与 ROI 峰值/RMS 非线性度统计（兼容 1 周期、2 周期、5 周期及全长数据）。",
+        ),
+        modules=("qcl_tool/signal_processing.py", "qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.18",
         date="2026-12-09",
