@@ -396,17 +396,17 @@ class QCLAnalyzerApp:
             font=("Microsoft YaHei UI", 8),
         ).grid(row=len(param_rows), column=0, columnspan=2, sticky=tk.W, pady=(2, 4))
 
-        # 快捷周期点数按钮
+        # 快捷点数按钮（按总长比例切分，兼容 10Hz 1s 与高频短时文件）
         quick_row = ttk.Frame(param_frame)
         quick_row.grid(row=len(param_rows) + 1, column=0, columnspan=2, sticky=tk.EW, pady=(2, 6))
-        for col_i, (lbl, sec) in enumerate(
-            [("1周期(0.1s)", 0.1), ("2周期(0.2s)", 0.2), ("5周期(0.5s)", 0.5), ("全长", None)]
+        for col_i, (lbl, ratio) in enumerate(
+            [("10%", 0.1), ("20%", 0.2), ("50%", 0.5), ("全长", None)]
         ):
             quick_row.columnconfigure(col_i, weight=1)
             ttk.Button(
                 quick_row,
                 text=lbl,
-                command=lambda s=sec: self._set_quick_points(s),
+                command=lambda r=ratio: self._set_quick_points(r),
             ).grid(row=0, column=col_i, sticky=tk.EW, padx=1)
 
         ttk.Button(
@@ -920,14 +920,13 @@ class QCLAnalyzerApp:
 
         return fs, start_idx, n_plot, buf_time, f_max
 
-    def _set_quick_points(self, seconds: Optional[float]) -> None:
+    def _set_quick_points(self, ratio: Optional[float]) -> None:
         if self.loaded is None:
             return
-        fs = self._safe_float(self.var_fs.get(), 50000.0)
-        if seconds is None:
+        if ratio is None:
             n_pts = self.loaded.n_total
         else:
-            n_pts = min(self.loaded.n_total, max(1, int(round(seconds * fs))))
+            n_pts = min(self.loaded.n_total, max(1, int(round(float(ratio) * self.loaded.n_total))))
         self.var_n_plot.set(str(n_pts))
         self.apply_global_params()
 
@@ -1953,7 +1952,19 @@ class QCLAnalyzerApp:
         left_cut = s_0 - ext_s
         right_cut = ext_e - e_0
 
-        self.sep_ext_signal = np.ascontiguousarray(self.loaded.data[ext_s:ext_e], dtype=np.float64)
+        ext_sig = np.ascontiguousarray(self.loaded.data[ext_s:ext_e], dtype=np.float64)
+        # 当文件本身在选区外没有足够真实数据时，补充对称镜像缓冲以消除高通/陷波边界漂移
+        target_buf = min(max(actual_n // 2, 1000), 1_500_000)
+        pad_l = max(0, target_buf - left_cut) if actual_n >= 4 else 0
+        pad_r = max(0, target_buf - right_cut) if actual_n >= 4 else 0
+        pad_l = min(pad_l, len(ext_sig) - 1)
+        pad_r = min(pad_r, len(ext_sig) - 1)
+        if pad_l > 0 or pad_r > 0:
+            ext_sig = np.ascontiguousarray(np.pad(ext_sig, (pad_l, pad_r), mode="reflect"), dtype=np.float64)
+            left_cut += pad_l
+            right_cut += pad_r
+
+        self.sep_ext_signal = ext_sig
         self.sep_slice_info = (left_cut, right_cut, actual_n, fs)
         self.sep_history = ["原始信号"]
         self.sep_stack = []
@@ -1975,7 +1986,8 @@ class QCLAnalyzerApp:
             fs = self.sep_slice_info[3]
             f_max = self._safe_float(self.var_f_max.get(), 150000.0)
             self._sep_push_state()
-            self.sep_ext_signal = apply_zero_phase_butter(self.sep_ext_signal, fc, order, fs, "high")
+            sig_in = self.sep_ext_signal - np.mean(self.sep_ext_signal)
+            self.sep_ext_signal = apply_zero_phase_butter(sig_in, fc, order, fs, "high")
         except Exception as exc:
             if self.sep_stack:
                 self.sep_stack.pop()

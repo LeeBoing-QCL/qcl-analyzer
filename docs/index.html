@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QCL 干涉与光谱信号分析工具 v1.22 | 官方网站</title>
+  <title>QCL 干涉与光谱信号分析工具 v1.23 | 官方网站</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -260,7 +260,7 @@
   <header class="hero">
     <div class="container">
       <div class="hero-top">
-        <span class="pill">当前版本：v1.22</span>
+        <span class="pill">当前版本：v1.23</span>
         <span class="pill">更新日期：2026-12-15</span>
         <span class="pill">底座要求：v1.0</span>
         <span class="pill">Windows 64-bit 绿色单文件</span>
@@ -274,8 +274,8 @@
         <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
           下载最新版底座安装包 (.exe)
         </a>
-        <a class="btn btn-secondary" href="updates/qcl_tool_v1.22.zip">
-          下载 v1.22 热更新包 (115.8 KB)
+        <a class="btn btn-secondary" href="updates/qcl_tool_v1.23.zip">
+          下载 v1.23 热更新包 (116.5 KB)
         </a>
         <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
           查看版本清单 (manifest.json)
@@ -285,7 +285,7 @@
         </a>
       </div>
       <div class="meta-strip">
-        在线热更新校验 SHA-256：<code>c631eda8415bca9f30d39936ffb446ec2e11b03b81de4dd2ddeebefa39f95d95</code> &nbsp;|&nbsp; 共发布 <strong>23</strong> 个历史版本
+        在线热更新校验 SHA-256：<code>2384c60b23e6d544aacbb855aeeab9cba54e0ab9bea1981bd0ee4d4a80a2c434</code> &nbsp;|&nbsp; 共发布 <strong>24</strong> 个历史版本
       </div>
     </div>
   </header>
@@ -334,16 +334,32 @@
 
     <section>
       <div class="changelog-bar">
-        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.22）</h2>
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.23）</h2>
         <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
       </div>
       <div id="releaseList">
-        <article class="release-card is-latest" data-version="v1.22">
+        <article class="release-card is-latest" data-version="v1.23">
           <div class="release-head">
             <div class="release-title-wrap">
-              <span class="badge latest">v1.22</span>
-              <span class="cat">体验优化</span>
+              <span class="badge latest">v1.23</span>
+              <span class="cat">缺陷修复</span>
               <span class="tag-latest">当前最新版</span>
+              <h3>修复快捷分段按钮对短时文件无效，并消除【干涉分离】高通边界漂移</h3>
+            </div>
+            <time class="release-date">2026-12-15</time>
+          </div>
+          <ul class="release-notes">
+            <li>将全局参数区的【1周期(0.1s) / 2周期(0.2s) / 5周期(0.5s) / 全长】按钮升级为按总长比例切分（【10% / 20% / 50% / 全长】），在 10 Hz 1 s 文件上效果不变，同时完美兼容 2 ms 短时高频数据与 1 Hz 慢扫数据。</li>
+            <li>修复【干涉分离】在全长短时文件（无外部 bufTime 真实样本）下执行高通+陷波时的首尾瞬态漂移问题：自动补充对称镜像缓冲并先去直流均值，将边界漂移压低约 10 倍。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/app.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.22">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.22</span>
+              <span class="cat">体验优化</span>
+              
               <h3>【干涉分离】频率输入与显示支持 k/M/G 简写，告别满屏零</h3>
             </div>
             <time class="release-date">2026-12-15</time>

@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.22"
+APP_VERSION = "v1.23"
 APP_UPDATED_AT = "2026-12-15"
 
 
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.23",
+        date="2026-12-15",
+        category="缺陷修复",
+        title="修复快捷分段按钮对短时文件无效，并消除【干涉分离】高通边界漂移",
+        highlights=(
+            "将全局参数区的【1周期(0.1s) / 2周期(0.2s) / 5周期(0.5s) / 全长】按钮升级为按总长比例切分（【10% / 20% / 50% / 全长】），在 10 Hz 1 s 文件上效果不变，同时完美兼容 2 ms 短时高频数据与 1 Hz 慢扫数据。",
+            "修复【干涉分离】在全长短时文件（无外部 bufTime 真实样本）下执行高通+陷波时的首尾瞬态漂移问题：自动补充对称镜像缓冲并先去直流均值，将边界漂移压低约 10 倍。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.22",
         date="2026-12-15",
