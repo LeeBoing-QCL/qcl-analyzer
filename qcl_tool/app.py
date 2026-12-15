@@ -282,12 +282,12 @@ class QCLAnalyzerApp:
         self.var_hilbert_roi_only = tk.BooleanVar(value=False)
         self.var_hilbert_roi = tk.StringVar(value="80")
 
-        # 干涉分离（分步滤波 + 改进相位算法）参数
+        # 干涉分离（分步滤波 + 改进相位算法）参数（支持 Hz / k / M 简写）
         self.var_sep_fc_high = tk.StringVar(value="400")
         self.var_sep_ord_high = tk.StringVar(value="4")
-        self.var_sep_fc_low = tk.StringVar(value="6500000")
+        self.var_sep_fc_low = tk.StringVar(value="6.5M")
         self.var_sep_ord_low = tk.StringVar(value="4")
-        self.var_sep_notch_f0 = tk.StringVar(value="5000")
+        self.var_sep_notch_f0 = tk.StringVar(value="5k")
         self.var_sep_notch_bw = tk.StringVar(value="600")
         self.var_sep_smooth_ms = tk.StringVar(value="0.02")
         self.var_sep_status = tk.StringVar(value="当前处理链：未加载数据")
@@ -616,8 +616,8 @@ class QCLAnalyzerApp:
         b_sep = self.tab_sep.ctrl_bar
         s_r1 = ttk.Frame(b_sep)
         s_r1.pack(fill=tk.X, pady=(0, 3))
-        ttk.Label(s_r1, text="高通 fc(Hz):").pack(side=tk.LEFT)
-        ent_s_hp = ttk.Entry(s_r1, textvariable=self.var_sep_fc_high, width=8)
+        ttk.Label(s_r1, text="高通 fc:").pack(side=tk.LEFT)
+        ent_s_hp = ttk.Entry(s_r1, textvariable=self.var_sep_fc_high, width=7)
         ent_s_hp.pack(side=tk.LEFT, padx=(3, 4))
         ent_s_hp.bind("<Return>", lambda _e: self.sep_apply_highpass())
         ttk.Label(s_r1, text="阶:").pack(side=tk.LEFT)
@@ -626,8 +626,8 @@ class QCLAnalyzerApp:
             side=tk.LEFT, padx=(0, 10)
         )
 
-        ttk.Label(s_r1, text="低通 fc(Hz):").pack(side=tk.LEFT)
-        ent_s_lp = ttk.Entry(s_r1, textvariable=self.var_sep_fc_low, width=9)
+        ttk.Label(s_r1, text="低通 fc:").pack(side=tk.LEFT)
+        ent_s_lp = ttk.Entry(s_r1, textvariable=self.var_sep_fc_low, width=7)
         ent_s_lp.pack(side=tk.LEFT, padx=(3, 4))
         ent_s_lp.bind("<Return>", lambda _e: self.sep_apply_lowpass())
         ttk.Label(s_r1, text="阶:").pack(side=tk.LEFT)
@@ -642,17 +642,18 @@ class QCLAnalyzerApp:
 
         s_r2 = ttk.Frame(b_sep)
         s_r2.pack(fill=tk.X, pady=(0, 3))
-        ttk.Label(s_r2, text="陷波 f0(Hz):").pack(side=tk.LEFT)
-        ent_s_n0 = ttk.Entry(s_r2, textvariable=self.var_sep_notch_f0, width=8)
+        ttk.Label(s_r2, text="陷波 f0:").pack(side=tk.LEFT)
+        ent_s_n0 = ttk.Entry(s_r2, textvariable=self.var_sep_notch_f0, width=7)
         ent_s_n0.pack(side=tk.LEFT, padx=(3, 6))
         ent_s_n0.bind("<Return>", lambda _e: self.sep_apply_notch())
-        ttk.Label(s_r2, text="带宽(Hz):").pack(side=tk.LEFT)
-        ent_s_nbw = ttk.Entry(s_r2, textvariable=self.var_sep_notch_bw, width=7)
+        ttk.Label(s_r2, text="带宽:").pack(side=tk.LEFT)
+        ent_s_nbw = ttk.Entry(s_r2, textvariable=self.var_sep_notch_bw, width=6)
         ent_s_nbw.pack(side=tk.LEFT, padx=(3, 4))
         ent_s_nbw.bind("<Return>", lambda _e: self.sep_apply_notch())
         ttk.Button(s_r2, text="执行陷波", style="Accent.TButton", command=self.sep_apply_notch).pack(
-            side=tk.LEFT, padx=(0, 12)
+            side=tk.LEFT, padx=(0, 8)
         )
+        ttk.Label(s_r2, text="(支持 k/M)", foreground="#6B7280").pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(s_r2, text="平滑(ms):").pack(side=tk.LEFT)
         ttk.Entry(s_r2, textvariable=self.var_sep_smooth_ms, width=6).pack(side=tk.LEFT, padx=(3, 4))
@@ -1861,6 +1862,46 @@ class QCLAnalyzerApp:
     # ------------------------------------------------------------------
     # 干涉分离（分步滤波 + 改进 O(N) 相位/拍频提取）
     # ------------------------------------------------------------------
+    @staticmethod
+    def _parse_freq_hz(raw: str) -> float:
+        s = raw.strip().lower().replace("hz", "").strip()
+        if not s:
+            raise ValueError("频率不能为空")
+        mult = 1.0
+        if s.endswith("k"):
+            mult = 1e3
+            s = s[:-1].strip()
+        elif s.endswith("m"):
+            mult = 1e6
+            s = s[:-1].strip()
+        elif s.endswith("g"):
+            mult = 1e9
+            s = s[:-1].strip()
+        return float(s) * mult
+
+    @staticmethod
+    def _fmt_freq_short(hz: float) -> str:
+        val = float(hz)
+        av = abs(val)
+        if av >= 1e9:
+            return f"{val/1e9:g}GHz"
+        if av >= 1e6:
+            return f"{val/1e6:g}MHz"
+        if av >= 1e3:
+            return f"{val/1e3:g}kHz"
+        return f"{val:g}Hz"
+
+    @staticmethod
+    def _fmt_fs_short(fs: float) -> str:
+        val = float(fs)
+        if val >= 1e9:
+            return f"{val/1e9:g}GS/s"
+        if val >= 1e6:
+            return f"{val/1e6:g}MS/s"
+        if val >= 1e3:
+            return f"{val/1e3:g}kS/s"
+        return f"{val:g}Sa/s"
+
     def _sep_update_status(self) -> None:
         if not self.sep_history:
             self.var_sep_status.set("当前处理链：未加载数据")
@@ -1929,7 +1970,7 @@ class QCLAnalyzerApp:
             messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
             return
         try:
-            fc = float(self.var_sep_fc_high.get().strip())
+            fc = self._parse_freq_hz(self.var_sep_fc_high.get())
             order = int(float(self.var_sep_ord_high.get().strip()))
             fs = self.sep_slice_info[3]
             f_max = self._safe_float(self.var_f_max.get(), 150000.0)
@@ -1943,12 +1984,13 @@ class QCLAnalyzerApp:
 
         self.sep_phase_res = None
         self.sep_f_inst = None
-        self.sep_history.append(f"高通(fc={fc:g}Hz,{order}阶)")
+        fc_txt = self._fmt_freq_short(fc)
+        self.sep_history.append(f"高通({fc_txt},{order}阶)")
         self._sep_refresh_result()
         self._sep_update_status()
         if self.sep_result is not None:
             _, sig, _, _ = self.sep_result
-            self.log(f"【干涉分离】执行高通 fc={fc:g}Hz ({order}阶) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
+            self.log(f"【干涉分离】执行高通 fc={fc_txt} ({order}阶) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
         self._draw_sep(f_max)
 
     def sep_apply_lowpass(self) -> None:
@@ -1956,7 +1998,7 @@ class QCLAnalyzerApp:
             messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
             return
         try:
-            fc = float(self.var_sep_fc_low.get().strip())
+            fc = self._parse_freq_hz(self.var_sep_fc_low.get())
             order = int(float(self.var_sep_ord_low.get().strip()))
             fs = self.sep_slice_info[3]
             f_max = self._safe_float(self.var_f_max.get(), 150000.0)
@@ -1970,12 +2012,13 @@ class QCLAnalyzerApp:
 
         self.sep_phase_res = None
         self.sep_f_inst = None
-        self.sep_history.append(f"低通(fc={fc:g}Hz,{order}阶)")
+        fc_txt = self._fmt_freq_short(fc)
+        self.sep_history.append(f"低通({fc_txt},{order}阶)")
         self._sep_refresh_result()
         self._sep_update_status()
         if self.sep_result is not None:
             _, sig, _, _ = self.sep_result
-            self.log(f"【干涉分离】执行低通 fc={fc:g}Hz ({order}阶) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
+            self.log(f"【干涉分离】执行低通 fc={fc_txt} ({order}阶) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
         self._draw_sep(f_max)
 
     def sep_apply_notch(self) -> None:
@@ -1983,8 +2026,8 @@ class QCLAnalyzerApp:
             messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
             return
         try:
-            f0 = float(self.var_sep_notch_f0.get().strip())
-            bw = float(self.var_sep_notch_bw.get().strip())
+            f0 = self._parse_freq_hz(self.var_sep_notch_f0.get())
+            bw = self._parse_freq_hz(self.var_sep_notch_bw.get())
             fs = self.sep_slice_info[3]
             f_max = self._safe_float(self.var_f_max.get(), 150000.0)
             self._sep_push_state()
@@ -1997,12 +2040,14 @@ class QCLAnalyzerApp:
 
         self.sep_phase_res = None
         self.sep_f_inst = None
-        self.sep_history.append(f"陷波(f0={f0:g}Hz,BW={bw:g}Hz)")
+        f0_txt = self._fmt_freq_short(f0)
+        bw_txt = self._fmt_freq_short(bw)
+        self.sep_history.append(f"陷波({f0_txt},BW={bw_txt})")
         self._sep_refresh_result()
         self._sep_update_status()
         if self.sep_result is not None:
             _, sig, _, _ = self.sep_result
-            self.log(f"【干涉分离】执行陷波 f0={f0:g}Hz (BW={bw:g}Hz) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
+            self.log(f"【干涉分离】执行陷波 f0={f0_txt} (BW={bw_txt}) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
         self._draw_sep(f_max)
 
     def sep_extract_phase(self) -> None:
@@ -2095,7 +2140,7 @@ class QCLAnalyzerApp:
             ax3_r.plot(t, self.sep_phase_res.phi_unramp, color="#059669", linewidth=0.9, alpha=0.7, label="φ_unramp (rad)")
             ax3_r.set_ylabel("φ_unramp (rad)", color="#059669")
 
-        fig.suptitle(f"【干涉分离】{chain_txt} | fs={fs/1e3:g} kS/s", fontsize=10.5)
+        fig.suptitle(f"【干涉分离】{chain_txt} | fs={self._fmt_fs_short(fs)}", fontsize=10.5)
         fig.tight_layout(rect=(0, 0, 1, 0.94))
         self.tab_sep.canvas.draw_idle()
         self.tab_sep.toolbar.update()

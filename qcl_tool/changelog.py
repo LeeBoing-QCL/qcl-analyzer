@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.21"
+APP_VERSION = "v1.22"
 APP_UPDATED_AT = "2026-12-15"
 
 
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.22",
+        date="2026-12-15",
+        category="体验优化",
+        title="【干涉分离】频率输入与显示支持 k/M/G 简写，告别满屏零",
+        highlights=(
+            "【干涉分离】的高通、低通、陷波频率及带宽输入框现已支持 `k` / `M` / `G` 简写（如默认低通 `6.5M`、陷波 `5k`），也兼容纯数字默认 Hz 输入。",
+            "处理链状态栏、图像标题、采样率与日志输出全部自动格式化为 `400Hz`、`5kHz`、`6.5MHz`、`500MS/s` 等紧凑格式。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.21",
         date="2026-12-15",
