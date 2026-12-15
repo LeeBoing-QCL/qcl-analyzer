@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.24"
+APP_VERSION = "v1.25"
 APP_UPDATED_AT = "2026-12-15"
 
 
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.25",
+        date="2026-12-15",
+        category="体验优化",
+        title="加载双通道数据时自动从 CH2 识别周期基准，一键切出 1/2/5 周期",
+        highlights=(
+            "打开含同步 CH2 通道的 CSV 时，自动通过 CH2 频谱识别最低显著基频（纯正弦识别出 `5k`，慢扫+高频复合波自动识别出慢扫基频 `1` 或 `10`）并自动填入【基准】框。",
+            "保留手动修改【基准】框能力（支持 `k/M` 简写），单通道无 CH2 数据也可自由切分 1/2/5 周期。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.24",
         date="2026-12-15",

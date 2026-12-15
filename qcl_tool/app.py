@@ -880,6 +880,10 @@ class QCLAnalyzerApp:
         if sig.ch2_data is not None:
             self.ch2_override = None
             self.var_nl_ch2_status.set(f"已同步当前文件 {sig.ch2_name} ({sig.n_total:,} 点)")
+            fs_cur = self._safe_float(self.var_fs.get(), 50000.0)
+            f_ch2 = self._detect_ch2_fundamental_hz(sig.ch2_data, fs_cur)
+            if f_ch2 is not None and f_ch2 > 0:
+                self.var_quick_freq.set(self._fmt_freq_short(f_ch2).replace("Hz", ""))
         else:
             if self.ch2_override is not None and len(self.ch2_override[1]) != sig.n_total:
                 self.ch2_override = None
@@ -891,9 +895,34 @@ class QCLAnalyzerApp:
         self.log(f"\n=== 已加载: {Path(sig.filepath).name} ===")
         self.log(f"总点数: {sig.n_total:,}，表头采样率: {sig.fs_detected or '无'}")
         if sig.ch2_data is not None:
-            self.log(f"检测到同步通道 {sig.ch2_name}，已自动关联至【非线性校正】选项卡。")
+            self.log(f"检测到同步通道 {sig.ch2_name}，已自动关联至【非线性校正】选项卡（基准周期={self.var_quick_freq.get()}Hz）。")
 
         self.apply_global_params()
+
+    @staticmethod
+    def _detect_ch2_fundamental_hz(ch2: np.ndarray, fs: float) -> Optional[float]:
+        """从 CH2 驱动波形自动识别基频（优先识别最低显著主频，兼容纯正弦与慢扫+高频复合波）。"""
+        arr = np.asarray(ch2, dtype=np.float64)
+        n = len(arr)
+        if n < 16 or fs <= 0:
+            return None
+        f, p1 = compute_fft_single_sided(arr - np.mean(arr), fs)
+        if len(p1) < 2:
+            return None
+        p_ac = p1[1:]
+        f_ac = f[1:]
+        amp_max = float(np.max(p_ac))
+        if amp_max <= 0:
+            return None
+        # 取首个达到主峰 20% 以上的低频显著成分作为周期基准（复合波时即慢扫基频）
+        cand = np.where(p_ac >= 0.20 * amp_max)[0]
+        if len(cand) == 0:
+            return None
+        idx0 = int(cand[0])
+        # 在局部小邻域内找最高峰
+        hi = min(len(p_ac), idx0 + max(2, len(p_ac) // 200))
+        pk = idx0 + int(np.argmax(p_ac[idx0:hi]))
+        return float(f_ac[pk])
 
     def _safe_float(self, val: str, default: float) -> float:
         try:

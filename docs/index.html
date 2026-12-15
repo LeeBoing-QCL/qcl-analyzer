@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QCL 干涉与光谱信号分析工具 v1.24 | 官方网站</title>
+  <title>QCL 干涉与光谱信号分析工具 v1.25 | 官方网站</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -260,7 +260,7 @@
   <header class="hero">
     <div class="container">
       <div class="hero-top">
-        <span class="pill">当前版本：v1.24</span>
+        <span class="pill">当前版本：v1.25</span>
         <span class="pill">更新日期：2026-12-15</span>
         <span class="pill">底座要求：v1.0</span>
         <span class="pill">Windows 64-bit 绿色单文件</span>
@@ -274,8 +274,8 @@
         <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
           下载最新版底座安装包 (.exe)
         </a>
-        <a class="btn btn-secondary" href="updates/qcl_tool_v1.24.zip">
-          下载 v1.24 热更新包 (116.8 KB)
+        <a class="btn btn-secondary" href="updates/qcl_tool_v1.25.zip">
+          下载 v1.25 热更新包 (117.5 KB)
         </a>
         <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
           查看版本清单 (manifest.json)
@@ -285,7 +285,7 @@
         </a>
       </div>
       <div class="meta-strip">
-        在线热更新校验 SHA-256：<code>a208bac49dd43d43ce14d24663ce52e7357410179d8dc075e22835c02f5d1db3</code> &nbsp;|&nbsp; 共发布 <strong>25</strong> 个历史版本
+        在线热更新校验 SHA-256：<code>d50898fa3241f2b3867a9ceda44d7f4d6b3296ee58d245119ca7775d1a7e630e</code> &nbsp;|&nbsp; 共发布 <strong>26</strong> 个历史版本
       </div>
     </div>
   </header>
@@ -334,16 +334,32 @@
 
     <section>
       <div class="changelog-bar">
-        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.24）</h2>
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.25）</h2>
         <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
       </div>
       <div id="releaseList">
-        <article class="release-card is-latest" data-version="v1.24">
+        <article class="release-card is-latest" data-version="v1.25">
           <div class="release-head">
             <div class="release-title-wrap">
-              <span class="badge latest">v1.24</span>
+              <span class="badge latest">v1.25</span>
               <span class="cat">体验优化</span>
               <span class="tag-latest">当前最新版</span>
+              <h3>加载双通道数据时自动从 CH2 识别周期基准，一键切出 1/2/5 周期</h3>
+            </div>
+            <time class="release-date">2026-12-15</time>
+          </div>
+          <ul class="release-notes">
+            <li>打开含同步 CH2 通道的 CSV 时，自动通过 CH2 频谱识别最低显著基频（纯正弦识别出 `5k`，慢扫+高频复合波自动识别出慢扫基频 `1` 或 `10`）并自动填入【基准】框。</li>
+            <li>保留手动修改【基准】框能力（支持 `k/M` 简写），单通道无 CH2 数据也可自由切分 1/2/5 周期。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/app.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.24">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.24</span>
+              <span class="cat">体验优化</span>
+              
               <h3>快捷周期按钮改为按【基准频率】动态计算 1/2/5 周期点数（支持 k/M）</h3>
             </div>
             <time class="release-date">2026-12-15</time>

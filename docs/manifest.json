@@ -1,14 +1,28 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v1.24",
+  "version": "v1.25",
   "updated_at": "2026-12-15",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v1.24.zip",
-  "sha256": "a208bac49dd43d43ce14d24663ce52e7357410179d8dc075e22835c02f5d1db3",
-  "size_bytes": 119561,
+  "zip_path": "updates/qcl_tool_v1.25.zip",
+  "sha256": "d50898fa3241f2b3867a9ceda44d7f4d6b3296ee58d245119ca7775d1a7e630e",
+  "size_bytes": 120313,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v1.25",
+      "date": "2026-12-15",
+      "category": "体验优化",
+      "title": "加载双通道数据时自动从 CH2 识别周期基准，一键切出 1/2/5 周期",
+      "highlights": [
+        "打开含同步 CH2 通道的 CSV 时，自动通过 CH2 频谱识别最低显著基频（纯正弦识别出 `5k`，慢扫+高频复合波自动识别出慢扫基频 `1` 或 `10`）并自动填入【基准】框。",
+        "保留手动修改【基准】框能力（支持 `k/M` 简写），单通道无 CH2 数据也可自由切分 1/2/5 周期。"
+      ],
+      "modules": [
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v1.24",
       "date": "2026-12-15",
