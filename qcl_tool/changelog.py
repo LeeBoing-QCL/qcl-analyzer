@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.20"
-APP_UPDATED_AT = "2026-12-11"
+APP_VERSION = "v1.21"
+APP_UPDATED_AT = "2026-12-15"
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,18 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.21",
+        date="2026-12-15",
+        category="新增功能",
+        title="新增【干涉分离】分步滤波选项卡，并重构高采样率 O(N) 滑动平均提速 50 倍",
+        highlights=(
+            "将信号处理与非线性校正中的 O(N·w) 滑动平均卷积重构为 O(N) np.cumsum 前缀和（数值精度对齐 1e-12），解决 500 MS/s ~ 2.5 GS/s 高采样率数据加载卡顿问题（100 万点加载由 ~58 s 降至 ~1.05 s）。",
+            "新增【干涉分离】选项卡：支持按步骤独立执行零相位高通、低通与窄带陷波（f0 与带宽可调，每步仅 ~0.22 s 并实时出图），支持【撤销上一步】与【重置原始】。",
+            "全程保留 bufTime 长缓冲边界与 float64 精度，支持一键接入改进 O(N) 算法提取相位与瞬时拍频，并在界面状态栏、图像标题及导出日志中完整记录当前处理链。",
+        ),
+        modules=("qcl_tool/signal_processing.py", "qcl_tool/nonlinearity.py", "qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.20",
         date="2026-12-11",

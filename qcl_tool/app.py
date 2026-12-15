@@ -39,6 +39,10 @@ from qcl_tool.signal_processing import (
     LoadedSignal,
     apply_buffered_bandpass,
     apply_buffered_filter,
+    apply_zero_phase_butter,
+    apply_zero_phase_notch,
+    clamp_segment_indices,
+    compute_fft_single_sided,
     compute_hilbert_phase,
     compute_hilbert_roi_view,
     compute_instantaneous_freq,
@@ -187,6 +191,13 @@ class QCLAnalyzerApp:
         self.hilbert_result: Optional[HilbertResult] = None
         self.hilbert_f_inst: Optional[np.ndarray] = None
         self.hilbert_roi_view: Optional[HilbertROIView] = None
+        self.sep_ext_signal: Optional[np.ndarray] = None
+        self.sep_slice_info: Optional[tuple[int, int, int, float]] = None
+        self.sep_history: list[str] = []
+        self.sep_stack: list[tuple[np.ndarray, list[str], Optional[HilbertResult], Optional[np.ndarray]]] = []
+        self.sep_result: Optional[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = None
+        self.sep_phase_res: Optional[HilbertResult] = None
+        self.sep_f_inst: Optional[np.ndarray] = None
         self.ch2_override: Optional[tuple[str, np.ndarray]] = None
         self.nl_analysis: Optional[CycleNonlinearityResult] = None
         self.snapid_state: Optional[SNAPIDState] = None
@@ -201,6 +212,7 @@ class QCLAnalyzerApp:
             "hp": True,
             "bp": True,
             "hilbert": True,
+            "sep": True,
             "nl": True,
             "pred": True,
             "changelog": False,
@@ -269,6 +281,16 @@ class QCLAnalyzerApp:
         self.var_hilbert_sub2 = tk.StringVar(value="瞬时拍频 f_b(t)")
         self.var_hilbert_roi_only = tk.BooleanVar(value=False)
         self.var_hilbert_roi = tk.StringVar(value="80")
+
+        # 干涉分离（分步滤波 + 改进相位算法）参数
+        self.var_sep_fc_high = tk.StringVar(value="400")
+        self.var_sep_ord_high = tk.StringVar(value="4")
+        self.var_sep_fc_low = tk.StringVar(value="6500000")
+        self.var_sep_ord_low = tk.StringVar(value="4")
+        self.var_sep_notch_f0 = tk.StringVar(value="5000")
+        self.var_sep_notch_bw = tk.StringVar(value="600")
+        self.var_sep_smooth_ms = tk.StringVar(value="0.02")
+        self.var_sep_status = tk.StringVar(value="当前处理链：未加载数据")
 
         # 非线性校正 (ILC / PI-SNAPID) 参数
         self.var_nl_ch2_status = tk.StringVar(value="未选CH2 (单通道估算)")
@@ -421,6 +443,7 @@ class QCLAnalyzerApp:
         self.tab_hp = PlotTabFrame(self.notebook)
         self.tab_bp = PlotTabFrame(self.notebook)
         self.tab_hilbert = PlotTabFrame(self.notebook, figsize=(10.5, 8.2))
+        self.tab_sep = PlotTabFrame(self.notebook, figsize=(10.5, 8.2))
         self.tab_nl = PlotTabFrame(self.notebook, figsize=(10.5, 7.6))
         self.tab_pred = PlotTabFrame(self.notebook, figsize=(10.5, 7.6))
         self.tab_changelog = ttk.Frame(self.notebook)
@@ -430,6 +453,7 @@ class QCLAnalyzerApp:
         self.notebook.add(self.tab_hp, text="  高通滤波  ")
         self.notebook.add(self.tab_bp, text="  带通滤波  ")
         self.notebook.add(self.tab_hilbert, text="  希尔伯特相位  ")
+        self.notebook.add(self.tab_sep, text="  干涉分离  ")
         self.notebook.add(self.tab_nl, text="  非线性校正  ")
         self.notebook.add(self.tab_pred, text="  矫正效果预估  ")
         self.notebook.add(self.tab_changelog, text="  版本更新说明  ")
@@ -587,6 +611,61 @@ class QCLAnalyzerApp:
             foreground="#4B5563",
         ).pack(side=tk.LEFT)
         self._sync_hilbert_roi_controls()
+
+        # ---- Tab 5.5: 干涉分离（分步滤波 + 改进相位算法） ----
+        b_sep = self.tab_sep.ctrl_bar
+        s_r1 = ttk.Frame(b_sep)
+        s_r1.pack(fill=tk.X, pady=(0, 3))
+        ttk.Label(s_r1, text="高通 fc(Hz):").pack(side=tk.LEFT)
+        ent_s_hp = ttk.Entry(s_r1, textvariable=self.var_sep_fc_high, width=8)
+        ent_s_hp.pack(side=tk.LEFT, padx=(3, 4))
+        ent_s_hp.bind("<Return>", lambda _e: self.sep_apply_highpass())
+        ttk.Label(s_r1, text="阶:").pack(side=tk.LEFT)
+        ttk.Entry(s_r1, textvariable=self.var_sep_ord_high, width=3).pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Button(s_r1, text="执行高通", style="Accent.TButton", command=self.sep_apply_highpass).pack(
+            side=tk.LEFT, padx=(0, 10)
+        )
+
+        ttk.Label(s_r1, text="低通 fc(Hz):").pack(side=tk.LEFT)
+        ent_s_lp = ttk.Entry(s_r1, textvariable=self.var_sep_fc_low, width=9)
+        ent_s_lp.pack(side=tk.LEFT, padx=(3, 4))
+        ent_s_lp.bind("<Return>", lambda _e: self.sep_apply_lowpass())
+        ttk.Label(s_r1, text="阶:").pack(side=tk.LEFT)
+        ttk.Entry(s_r1, textvariable=self.var_sep_ord_low, width=3).pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Button(s_r1, text="执行低通", style="Accent.TButton", command=self.sep_apply_lowpass).pack(
+            side=tk.LEFT, padx=(0, 10)
+        )
+
+        ttk.Button(s_r1, text="撤销上一步", command=self.sep_undo).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(s_r1, text="重置原始", command=lambda: self._reset_sep_pipeline(redraw=True)).pack(side=tk.LEFT)
+        ttk.Button(s_r1, text="重置视图", command=self.tab_sep.reset_view).pack(side=tk.RIGHT)
+
+        s_r2 = ttk.Frame(b_sep)
+        s_r2.pack(fill=tk.X, pady=(0, 3))
+        ttk.Label(s_r2, text="陷波 f0(Hz):").pack(side=tk.LEFT)
+        ent_s_n0 = ttk.Entry(s_r2, textvariable=self.var_sep_notch_f0, width=8)
+        ent_s_n0.pack(side=tk.LEFT, padx=(3, 6))
+        ent_s_n0.bind("<Return>", lambda _e: self.sep_apply_notch())
+        ttk.Label(s_r2, text="带宽(Hz):").pack(side=tk.LEFT)
+        ent_s_nbw = ttk.Entry(s_r2, textvariable=self.var_sep_notch_bw, width=7)
+        ent_s_nbw.pack(side=tk.LEFT, padx=(3, 4))
+        ent_s_nbw.bind("<Return>", lambda _e: self.sep_apply_notch())
+        ttk.Button(s_r2, text="执行陷波", style="Accent.TButton", command=self.sep_apply_notch).pack(
+            side=tk.LEFT, padx=(0, 12)
+        )
+
+        ttk.Label(s_r2, text="平滑(ms):").pack(side=tk.LEFT)
+        ttk.Entry(s_r2, textvariable=self.var_sep_smooth_ms, width=6).pack(side=tk.LEFT, padx=(3, 4))
+        ttk.Button(s_r2, text="提取相位/拍频", command=self.sep_extract_phase).pack(side=tk.LEFT)
+
+        ttk.Button(s_r2, text="保存分离图片 (.png)", command=lambda: self._save_tab_png("sep")).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(s_r2, text="保存分离数据 (.csv)", command=self._save_sep_csv).pack(side=tk.RIGHT)
+
+        s_r3 = ttk.Frame(b_sep)
+        s_r3.pack(fill=tk.X)
+        ttk.Label(s_r3, textvariable=self.var_sep_status, foreground="#1D4ED8").pack(side=tk.LEFT)
 
         # ---- Tab 5: 非线性校正 ----
         b5 = self.tab_nl.ctrl_bar
@@ -889,6 +968,7 @@ class QCLAnalyzerApp:
         self._compute_highpass(fs, start_idx, actual_n, buf_time, silent_error=True)
         self._compute_bandpass(fs, start_idx, actual_n, buf_time, silent_error=True)
         self._compute_hilbert(silent_error=True)
+        self._reset_sep_pipeline(redraw=False)
 
         self._dirty_tabs = {
             "raw": True,
@@ -896,6 +976,7 @@ class QCLAnalyzerApp:
             "hp": True,
             "bp": True,
             "hilbert": True,
+            "sep": True,
             "nl": True,
             "pred": True,
             "changelog": False,
@@ -1111,7 +1192,7 @@ class QCLAnalyzerApp:
     # ------------------------------------------------------------------
     def _current_tab_key(self) -> str:
         idx = self.notebook.index(self.notebook.select())
-        return ("raw", "lp", "hp", "bp", "hilbert", "nl", "pred", "changelog")[idx]
+        return ("raw", "lp", "hp", "bp", "hilbert", "sep", "nl", "pred", "changelog")[idx]
 
     def _on_tab_changed(self, _event) -> None:
         key = self._current_tab_key()
@@ -1133,6 +1214,8 @@ class QCLAnalyzerApp:
             self._draw_bandpass(f_max)
         elif key == "hilbert":
             self._draw_hilbert()
+        elif key == "sep":
+            self._draw_sep(f_max)
         elif key == "nl":
             self._draw_nl()
         elif key == "pred":
@@ -1775,6 +1858,248 @@ class QCLAnalyzerApp:
         )
         messagebox.showinfo("导出成功 & 安全提示", msg, parent=self.root)
 
+    # ------------------------------------------------------------------
+    # 干涉分离（分步滤波 + 改进 O(N) 相位/拍频提取）
+    # ------------------------------------------------------------------
+    def _sep_update_status(self) -> None:
+        if not self.sep_history:
+            self.var_sep_status.set("当前处理链：未加载数据")
+        else:
+            self.var_sep_status.set("当前处理链：" + " → ".join(self.sep_history))
+
+    def _sep_refresh_result(self) -> None:
+        if self.sep_ext_signal is None or self.sep_slice_info is None:
+            self.sep_result = None
+            return
+        left_cut, right_cut, actual_n, fs = self.sep_slice_info
+        end_slice = len(self.sep_ext_signal) - right_cut if right_cut > 0 else len(self.sep_ext_signal)
+        sig = np.ascontiguousarray(self.sep_ext_signal[left_cut:end_slice], dtype=np.float64)
+        t = np.arange(actual_n, dtype=np.float64) / fs
+        f, p1 = compute_fft_single_sided(sig, fs)
+        self.sep_result = (t, sig, f, p1)
+
+    def _sep_push_state(self) -> None:
+        if self.sep_ext_signal is None:
+            return
+        self.sep_stack.append(
+            (self.sep_ext_signal.copy(), list(self.sep_history), self.sep_phase_res, self.sep_f_inst)
+        )
+        if len(self.sep_stack) > 15:
+            self.sep_stack.pop(0)
+
+    def _reset_sep_pipeline(self, redraw: bool = True) -> None:
+        if self.loaded is None:
+            self.sep_ext_signal = None
+            self.sep_slice_info = None
+            self.sep_history = []
+            self.sep_stack = []
+            self.sep_result = None
+            self.sep_phase_res = None
+            self.sep_f_inst = None
+            self._sep_update_status()
+            return
+
+        try:
+            fs, start_idx, n_plot, buf_time, f_max = self._parse_global_params()
+        except Exception:
+            return
+
+        n_total = len(self.loaded.data)
+        s_0, e_0, actual_n, _ = clamp_segment_indices(n_total, start_idx, n_plot)
+        buf = max(0, int(round(float(buf_time) * fs)))
+        ext_s = max(0, s_0 - buf)
+        ext_e = min(n_total, e_0 + buf)
+        left_cut = s_0 - ext_s
+        right_cut = ext_e - e_0
+
+        self.sep_ext_signal = np.ascontiguousarray(self.loaded.data[ext_s:ext_e], dtype=np.float64)
+        self.sep_slice_info = (left_cut, right_cut, actual_n, fs)
+        self.sep_history = ["原始信号"]
+        self.sep_stack = []
+        self.sep_phase_res = None
+        self.sep_f_inst = None
+        self._sep_refresh_result()
+        self._sep_update_status()
+        self._dirty_tabs["sep"] = True
+        if redraw:
+            self._draw_sep(f_max)
+
+    def sep_apply_highpass(self) -> None:
+        if self.loaded is None or self.sep_ext_signal is None or self.sep_slice_info is None:
+            messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
+            return
+        try:
+            fc = float(self.var_sep_fc_high.get().strip())
+            order = int(float(self.var_sep_ord_high.get().strip()))
+            fs = self.sep_slice_info[3]
+            f_max = self._safe_float(self.var_f_max.get(), 150000.0)
+            self._sep_push_state()
+            self.sep_ext_signal = apply_zero_phase_butter(self.sep_ext_signal, fc, order, fs, "high")
+        except Exception as exc:
+            if self.sep_stack:
+                self.sep_stack.pop()
+            messagebox.showerror("高通滤波失败", str(exc), parent=self.root)
+            return
+
+        self.sep_phase_res = None
+        self.sep_f_inst = None
+        self.sep_history.append(f"高通(fc={fc:g}Hz,{order}阶)")
+        self._sep_refresh_result()
+        self._sep_update_status()
+        if self.sep_result is not None:
+            _, sig, _, _ = self.sep_result
+            self.log(f"【干涉分离】执行高通 fc={fc:g}Hz ({order}阶) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
+        self._draw_sep(f_max)
+
+    def sep_apply_lowpass(self) -> None:
+        if self.loaded is None or self.sep_ext_signal is None or self.sep_slice_info is None:
+            messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
+            return
+        try:
+            fc = float(self.var_sep_fc_low.get().strip())
+            order = int(float(self.var_sep_ord_low.get().strip()))
+            fs = self.sep_slice_info[3]
+            f_max = self._safe_float(self.var_f_max.get(), 150000.0)
+            self._sep_push_state()
+            self.sep_ext_signal = apply_zero_phase_butter(self.sep_ext_signal, fc, order, fs, "low")
+        except Exception as exc:
+            if self.sep_stack:
+                self.sep_stack.pop()
+            messagebox.showerror("低通滤波失败", str(exc), parent=self.root)
+            return
+
+        self.sep_phase_res = None
+        self.sep_f_inst = None
+        self.sep_history.append(f"低通(fc={fc:g}Hz,{order}阶)")
+        self._sep_refresh_result()
+        self._sep_update_status()
+        if self.sep_result is not None:
+            _, sig, _, _ = self.sep_result
+            self.log(f"【干涉分离】执行低通 fc={fc:g}Hz ({order}阶) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
+        self._draw_sep(f_max)
+
+    def sep_apply_notch(self) -> None:
+        if self.loaded is None or self.sep_ext_signal is None or self.sep_slice_info is None:
+            messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
+            return
+        try:
+            f0 = float(self.var_sep_notch_f0.get().strip())
+            bw = float(self.var_sep_notch_bw.get().strip())
+            fs = self.sep_slice_info[3]
+            f_max = self._safe_float(self.var_f_max.get(), 150000.0)
+            self._sep_push_state()
+            self.sep_ext_signal = apply_zero_phase_notch(self.sep_ext_signal, f0, bw, fs)
+        except Exception as exc:
+            if self.sep_stack:
+                self.sep_stack.pop()
+            messagebox.showerror("陷波滤波失败", str(exc), parent=self.root)
+            return
+
+        self.sep_phase_res = None
+        self.sep_f_inst = None
+        self.sep_history.append(f"陷波(f0={f0:g}Hz,BW={bw:g}Hz)")
+        self._sep_refresh_result()
+        self._sep_update_status()
+        if self.sep_result is not None:
+            _, sig, _, _ = self.sep_result
+            self.log(f"【干涉分离】执行陷波 f0={f0:g}Hz (BW={bw:g}Hz) -> RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV")
+        self._draw_sep(f_max)
+
+    def sep_extract_phase(self) -> None:
+        if self.loaded is None or self.sep_result is None or self.sep_slice_info is None:
+            messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
+            return
+        try:
+            smooth_ms = float(self.var_sep_smooth_ms.get().strip())
+            if smooth_ms < 0:
+                raise ValueError("平滑窗口 smooth_ms 不能为负")
+            fs = self.sep_slice_info[3]
+            f_max = self._safe_float(self.var_f_max.get(), 150000.0)
+            t, sig, _, _ = self.sep_result
+            self._sep_push_state()
+            chain_label = " → ".join(self.sep_history)
+            res = compute_hilbert_phase(sig, t, chain_label)
+            f_inst = compute_instantaneous_freq(res.phi_unwrap, fs, smooth_ms=smooth_ms)
+        except Exception as exc:
+            if self.sep_stack:
+                self.sep_stack.pop()
+            messagebox.showerror("相位提取失败", str(exc), parent=self.root)
+            return
+
+        self.sep_phase_res = res
+        self.sep_f_inst = f_inst
+        self.sep_history.append(f"相位/拍频提取(平滑={smooth_ms:g}ms)")
+        self._sep_update_status()
+        self.log(
+            f"【干涉分离·相位提取】处理链: {chain_label} | 非线性度={res.nonlinearity*100:.4f}% | "
+            f"平均瞬时频率={np.mean(f_inst)/1e3:.2f} kHz, 峰值={np.max(np.abs(f_inst))/1e3:.2f} kHz"
+        )
+        self._draw_sep(f_max)
+
+    def sep_undo(self) -> None:
+        if not self.sep_stack:
+            messagebox.showinfo("提示", "当前没有可撤销的步骤。", parent=self.root)
+            return
+        ext_sig, hist, phase_res, f_inst = self.sep_stack.pop()
+        self.sep_ext_signal = ext_sig
+        self.sep_history = hist
+        self.sep_phase_res = phase_res
+        self.sep_f_inst = f_inst
+        self._sep_refresh_result()
+        self._sep_update_status()
+        f_max = self._safe_float(self.var_f_max.get(), 150000.0)
+        self._draw_sep(f_max)
+
+    def _draw_sep(self, f_max: float) -> None:
+        fig = self.tab_sep.figure
+        fig.clear()
+        if self.sep_result is None or self.sep_slice_info is None:
+            ax = fig.add_subplot(1, 1, 1)
+            ax.text(0.5, 0.5, "请先加载数据文件，再按步骤执行干涉分离滤波", ha="center", va="center")
+            ax.axis("off")
+            self.tab_sep.canvas.draw_idle()
+            return
+
+        t, sig, f, p1 = self.sep_result
+        fs = self.sep_slice_info[3]
+        chain_txt = " → ".join(self.sep_history)
+        n_rows = 3 if self.sep_phase_res is not None and self.sep_f_inst is not None else 2
+
+        ax1 = fig.add_subplot(n_rows, 1, 1)
+        ax1.plot(t, sig, color="#0284C7", linewidth=1.0)
+        ax1.set_title(f"分离后时域波形 (RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV)")
+        ax1.set_xlabel("Time (s)")
+        ax1.set_ylabel("Voltage (V)")
+        ax1.grid(True, alpha=0.35)
+
+        ax2 = fig.add_subplot(n_rows, 1, 2)
+        ax2.plot(f, p1, color="#0284C7", linewidth=1.0)
+        ax2.set_title("分离后单边频谱")
+        ax2.set_xlabel("Frequency (Hz)")
+        ax2.set_ylabel("Amplitude (V)")
+        ax2.set_xlim(0, f_max)
+        ax2.grid(True, alpha=0.35)
+        self._annotate_top_peaks(ax2, f, p1, f_max)
+
+        if n_rows == 3 and self.sep_phase_res is not None and self.sep_f_inst is not None:
+            ax3 = fig.add_subplot(3, 1, 3)
+            ax3.plot(t, self.sep_f_inst / 1e3, color="#D97706", linewidth=1.1, label="瞬时频率 f_inst (kHz)")
+            ax3.set_title(
+                f"改进 O(N) 算法提取：瞬时频率 (均值={np.mean(self.sep_f_inst)/1e3:.2f} kHz) | "
+                f"解包裹去斜坡非线性度={self.sep_phase_res.nonlinearity*100:.4f}%"
+            )
+            ax3.set_xlabel("Time (s)")
+            ax3.set_ylabel("Freq (kHz)")
+            ax3.grid(True, alpha=0.35)
+            ax3_r = ax3.twinx()
+            ax3_r.plot(t, self.sep_phase_res.phi_unramp, color="#059669", linewidth=0.9, alpha=0.7, label="φ_unramp (rad)")
+            ax3_r.set_ylabel("φ_unramp (rad)", color="#059669")
+
+        fig.suptitle(f"【干涉分离】{chain_txt} | fs={fs/1e3:g} kS/s", fontsize=10.5)
+        fig.tight_layout(rect=(0, 0, 1, 0.94))
+        self.tab_sep.canvas.draw_idle()
+        self.tab_sep.toolbar.update()
+
     def _draw_nl(self) -> None:
         fig = self.tab_nl.figure
         fig.clear()
@@ -2061,6 +2386,7 @@ class QCLAnalyzerApp:
             "hp": "高通滤波.png",
             "bp": "带通滤波.png",
             "hilbert": "希尔伯特相位.png",
+            "sep": "干涉分离.png",
             "nl": "非线性校正_PISNAPID.png",
             "pred": "矫正效果预估.png",
         }
@@ -2070,6 +2396,7 @@ class QCLAnalyzerApp:
             "hp": self.tab_hp,
             "bp": self.tab_bp,
             "hilbert": self.tab_hilbert,
+            "sep": self.tab_sep,
             "nl": self.tab_nl,
             "pred": self.tab_pred,
         }[key]
@@ -2150,6 +2477,27 @@ class QCLAnalyzerApp:
             self.log(f"✅ 带通数据已保存: {out}（{len(self.bp_result.signal):,} 点）")
         except Exception as exc:
             messagebox.showerror("保存失败", f"保存带通 CSV 失败：\n{exc}", parent=self.root)
+
+    def _save_sep_csv(self) -> None:
+        if self.sep_result is None:
+            messagebox.showinfo("提示", "当前没有可保存的干涉分离数据。", parent=self.root)
+            return
+        _, sig, _, _ = self.sep_result
+        save_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="保存干涉分离信号 CSV",
+            initialdir=self._default_save_dir(),
+            initialfile="interference_separated.csv",
+            defaultextension=".csv",
+            filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")],
+        )
+        if not save_path:
+            return
+        try:
+            out = save_single_column_csv(save_path, sig)
+            self.log(f"✅ 干涉分离数据已保存: {out}（{len(sig):,} 点，处理链: {' → '.join(self.sep_history)}）")
+        except Exception as exc:
+            messagebox.showerror("保存失败", f"保存干涉分离 CSV 失败：\n{exc}", parent=self.root)
 
     def _save_hilbert_csv(self) -> None:
         if self.hilbert_result is None:

@@ -151,20 +151,23 @@ class CorrectionPredictionResult:
 
 
 def _smooth_1d(arr: np.ndarray, win_pts: int) -> np.ndarray:
-    """中心滑动平均（边界延拓，保持长度不变）。"""
-    n = len(arr)
+    """O(N) 中心滑动平均（边界延拓，保持长度不变）。"""
+    arr_f = np.asarray(arr, dtype=np.float64)
+    n = len(arr_f)
     w = int(win_pts)
     if w <= 1 or n < 3:
-        return arr.copy()
+        return arr_f.copy()
     if w % 2 == 0:
         w += 1
     w = min(w, n if n % 2 == 1 else n - 1)
     if w <= 1:
-        return arr.copy()
+        return arr_f.copy()
     pad = w // 2
-    padded = np.pad(arr, (pad, pad), mode="edge")
-    kernel = np.ones(w, dtype=np.float64) / float(w)
-    return np.convolve(padded, kernel, mode="valid")[:n]
+    padded = np.pad(arr_f, (pad, pad), mode="edge")
+    csum = np.empty(len(padded) + 1, dtype=np.float64)
+    csum[0] = 0.0
+    np.cumsum(padded, out=csum[1:])
+    return ((csum[w:] - csum[:-w]) / float(w))[:n]
 
 
 def _compute_peak_and_fwhm(sig: np.ndarray, fs: float) -> Tuple[np.ndarray, np.ndarray, float, float]:

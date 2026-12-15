@@ -609,6 +609,26 @@ def apply_buffered_bandpass(
     )
 
 
+def _moving_average_1d(arr: np.ndarray, win_pts: int) -> np.ndarray:
+    """O(N) 中心滑动平均（边界延拓，保持长度不变）。"""
+    arr_f = np.asarray(arr, dtype=np.float64)
+    n = len(arr_f)
+    w = int(win_pts)
+    if w <= 1 or n < 3:
+        return arr_f.copy()
+    if w % 2 == 0:
+        w += 1
+    w = min(w, n if n % 2 == 1 else max(1, n - 1))
+    if w <= 1:
+        return arr_f.copy()
+    pad = w // 2
+    padded = np.pad(arr_f, (pad, pad), mode="edge")
+    csum = np.empty(len(padded) + 1, dtype=np.float64)
+    csum[0] = 0.0
+    np.cumsum(padded, out=csum[1:])
+    return ((csum[w:] - csum[:-w]) / float(w))[:n]
+
+
 def compute_instantaneous_freq(
     phi_unwrap: np.ndarray, fs: float, smooth_ms: float = 0.5
 ) -> np.ndarray:
@@ -619,18 +639,7 @@ def compute_instantaneous_freq(
 
     f_raw = np.gradient(phi_unwrap) * (float(fs) / (2.0 * np.pi))
     w = int(round(float(smooth_ms) * 1e-3 * float(fs)))
-    if w <= 1:
-        return f_raw
-    if w % 2 == 0:
-        w += 1
-    w = min(w, n if n % 2 == 1 else max(1, n - 1))
-    if w <= 1:
-        return f_raw
-
-    pad = w // 2
-    padded = np.pad(f_raw, (pad, pad), mode="edge")
-    kernel = np.ones(w, dtype=np.float64) / float(w)
-    return np.convolve(padded, kernel, mode="valid")[:n]
+    return _moving_average_1d(f_raw, w)
 
 
 def analytic_signal_hilbert(x: np.ndarray) -> np.ndarray:
@@ -752,15 +761,7 @@ def compute_hilbert_roi_view(
         used_ch2 = True
     else:
         w = int(round(0.002 * fs_f))
-        if w > 1 and n >= 3:
-            if w % 2 == 0:
-                w += 1
-            w = min(w, n if n % 2 == 1 else n - 1)
-            pad = w // 2
-            padded = np.pad(np.asarray(f_inst, dtype=np.float64), (pad, pad), mode="edge")
-            f_sm = np.convolve(padded, np.ones(w, dtype=np.float64) / float(w), mode="valid")[:n]
-        else:
-            f_sm = np.asarray(f_inst, dtype=np.float64)
+        f_sm = _moving_average_1d(f_inst, w)
         edge_guard = max(2, int(round(0.002 * fs_f)))
         raw_turns = [
             idx
@@ -882,6 +883,41 @@ def compute_hilbert_roi_view(
         used_ch2=used_ch2,
         roi_ratio=roi_r,
     )
+
+
+def apply_zero_phase_butter(
+    sig: np.ndarray,
+    fc: float,
+    order: int,
+    fs: float,
+    btype: str,
+) -> np.ndarray:
+    """对输入信号执行零相位巴特沃斯滤波（用于干涉分离分步流水线）。"""
+    sos = design_butter_sos(order=int(order), fc=float(fc), fs=float(fs), btype=btype)
+    return sosfiltfilt_zero_phase(sos, np.asarray(sig, dtype=np.float64))
+
+
+def apply_zero_phase_notch(
+    sig: np.ndarray,
+    f0: float,
+    bw: float,
+    fs: float,
+) -> np.ndarray:
+    """对输入信号执行零相位 IIR 窄带陷波滤波（f0 为中心频率，bw 为 -3dB 带宽）。"""
+    from scipy.signal import iirnotch, tf2sos
+
+    f0_f = float(f0)
+    bw_f = float(bw)
+    fs_f = float(fs)
+    if f0_f <= 0 or f0_f >= fs_f / 2.0:
+        raise ValueError(f"陷波中心频率 f0 必须满足 0 < f0 < {fs_f / 2.0:g} Hz，当前为 {f0_f:g} Hz")
+    if bw_f <= 0 or bw_f >= f0_f:
+        raise ValueError(f"陷波带宽 bw 必须满足 0 < bw < f0 ({f0_f:g} Hz)，当前为 {bw_f:g} Hz")
+
+    q_factor = f0_f / bw_f
+    b, a = iirnotch(w0=f0_f, Q=q_factor, fs=fs_f)
+    sos = tf2sos(b, a)
+    return sosfiltfilt_zero_phase(sos, np.asarray(sig, dtype=np.float64))
 
 
 def save_single_column_csv(filepath: str, arr: np.ndarray) -> Path:
