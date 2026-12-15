@@ -262,6 +262,7 @@ class QCLAnalyzerApp:
         self.var_window_hint = tk.StringVar(value="当前计算窗口: -")
         self.var_buf_time = tk.StringVar(value="0.2")
         self.var_f_max = tk.StringVar(value="150000")
+        self.var_quick_freq = tk.StringVar(value="10")
 
         # 低通参数
         self.var_fc_low = tk.StringVar(value="100")
@@ -396,18 +397,18 @@ class QCLAnalyzerApp:
             font=("Microsoft YaHei UI", 8),
         ).grid(row=len(param_rows), column=0, columnspan=2, sticky=tk.W, pady=(2, 4))
 
-        # 快捷点数按钮（按总长比例切分，兼容 10Hz 1s 与高频短时文件）
+        # 快捷周期点数按钮（按基准频率精确算 1/2/5 周期，支持 k/M 简写）
         quick_row = ttk.Frame(param_frame)
         quick_row.grid(row=len(param_rows) + 1, column=0, columnspan=2, sticky=tk.EW, pady=(2, 6))
-        for col_i, (lbl, ratio) in enumerate(
-            [("10%", 0.1), ("20%", 0.2), ("50%", 0.5), ("全长", None)]
-        ):
-            quick_row.columnconfigure(col_i, weight=1)
+        ttk.Label(quick_row, text="基准:").pack(side=tk.LEFT)
+        ent_qf = ttk.Entry(quick_row, textvariable=self.var_quick_freq, width=6)
+        ent_qf.pack(side=tk.LEFT, padx=(2, 4))
+        for lbl, n_cyc in [("1周期", 1), ("2周期", 2), ("5周期", 5), ("全长", None)]:
             ttk.Button(
                 quick_row,
                 text=lbl,
-                command=lambda r=ratio: self._set_quick_points(r),
-            ).grid(row=0, column=col_i, sticky=tk.EW, padx=1)
+                command=lambda c=n_cyc: self._set_quick_points(c),
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=1)
 
         ttk.Button(
             param_frame,
@@ -920,13 +921,21 @@ class QCLAnalyzerApp:
 
         return fs, start_idx, n_plot, buf_time, f_max
 
-    def _set_quick_points(self, ratio: Optional[float]) -> None:
+    def _set_quick_points(self, n_cycles: Optional[int]) -> None:
         if self.loaded is None:
             return
-        if ratio is None:
+        if n_cycles is None:
             n_pts = self.loaded.n_total
         else:
-            n_pts = min(self.loaded.n_total, max(1, int(round(float(ratio) * self.loaded.n_total))))
+            try:
+                f_cyc = self._parse_freq_hz(self.var_quick_freq.get())
+                if f_cyc <= 0:
+                    raise ValueError("基准频率必须大于 0")
+            except Exception as exc:
+                messagebox.showerror("基准频率错误", str(exc), parent=self.root)
+                return
+            fs = self._safe_float(self.var_fs.get(), 50000.0)
+            n_pts = min(self.loaded.n_total, max(1, int(round(float(n_cycles) * fs / f_cyc))))
         self.var_n_plot.set(str(n_pts))
         self.apply_global_params()
 

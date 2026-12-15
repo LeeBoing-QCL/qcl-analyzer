@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.23"
+APP_VERSION = "v1.24"
 APP_UPDATED_AT = "2026-12-15"
 
 
@@ -27,6 +27,16 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.24",
+        date="2026-12-15",
+        category="体验优化",
+        title="快捷周期按钮改为按【基准频率】动态计算 1/2/5 周期点数（支持 k/M）",
+        highlights=(
+            "在全局参数区【1周期 / 2周期 / 5周期 / 全长】左侧新增【基准】频率输入框（默认 10，支持填 1、10、5k、50k 等），点击按钮时按 `n_cycles * fs / f_base` 精确截取对应周期点数，彻底摆脱对 1 s 文件长度或固定 10 Hz 的依赖。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.23",
         date="2026-12-15",
