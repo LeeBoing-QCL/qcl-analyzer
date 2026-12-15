@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.25"
+APP_VERSION = "v1.26"
 APP_UPDATED_AT = "2026-12-15"
 
 
@@ -27,6 +27,17 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.26",
+        date="2026-12-15",
+        category="体验优化",
+        title="【干涉分离】切换窗口/点数时自动保留当前处理链并重放",
+        highlights=(
+            "在【干涉分离】完成多步滤波后，切换全局【1周期 / 2周期 / 5周期 / 全长】或调整 `startIdx / nPlot` 时，不再清空重置为原始信号，而是自动在新窗口上保留并重放当前处理链。",
+            "仅在点击【重置原始】或加载新数据文件时，才重置处理链。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.25",
         date="2026-12-15",

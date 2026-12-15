@@ -1,14 +1,28 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v1.25",
+  "version": "v1.26",
   "updated_at": "2026-12-15",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v1.25.zip",
-  "sha256": "d50898fa3241f2b3867a9ceda44d7f4d6b3296ee58d245119ca7775d1a7e630e",
-  "size_bytes": 120313,
+  "zip_path": "updates/qcl_tool_v1.26.zip",
+  "sha256": "1d13c14fc2ba4fd4fb272a7e5404c4b72be1b0a23016037d0981b64a0952239a",
+  "size_bytes": 121029,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v1.26",
+      "date": "2026-12-15",
+      "category": "体验优化",
+      "title": "【干涉分离】切换窗口/点数时自动保留当前处理链并重放",
+      "highlights": [
+        "在【干涉分离】完成多步滤波后，切换全局【1周期 / 2周期 / 5周期 / 全长】或调整 `startIdx / nPlot` 时，不再清空重置为原始信号，而是自动在新窗口上保留并重放当前处理链。",
+        "仅在点击【重置原始】或加载新数据文件时，才重置处理链。"
+      ],
+      "modules": [
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v1.25",
       "date": "2026-12-15",

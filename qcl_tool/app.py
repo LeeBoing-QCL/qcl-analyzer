@@ -194,7 +194,8 @@ class QCLAnalyzerApp:
         self.sep_ext_signal: Optional[np.ndarray] = None
         self.sep_slice_info: Optional[tuple[int, int, int, float]] = None
         self.sep_history: list[str] = []
-        self.sep_stack: list[tuple[np.ndarray, list[str], Optional[HilbertResult], Optional[np.ndarray]]] = []
+        self.sep_ops: list[tuple] = []
+        self.sep_stack: list[tuple[np.ndarray, list[str], list[tuple], Optional[HilbertResult], Optional[np.ndarray]]] = []
         self.sep_result: Optional[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = None
         self.sep_phase_res: Optional[HilbertResult] = None
         self.sep_f_inst: Optional[np.ndarray] = None
@@ -877,6 +878,7 @@ class QCLAnalyzerApp:
         # 同步检查 CH2（若同一 CSV 含 CH2 则自动使用；否则若外部 CH2 点数不匹配则清空）
         self.nl_analysis = None
         self.nl_prediction = None
+        self.sep_ops = []
         if sig.ch2_data is not None:
             self.ch2_override = None
             self.var_nl_ch2_status.set(f"已同步当前文件 {sig.ch2_name} ({sig.n_total:,} 点)")
@@ -1006,7 +1008,7 @@ class QCLAnalyzerApp:
         self._compute_highpass(fs, start_idx, actual_n, buf_time, silent_error=True)
         self._compute_bandpass(fs, start_idx, actual_n, buf_time, silent_error=True)
         self._compute_hilbert(silent_error=True)
-        self._reset_sep_pipeline(redraw=False)
+        self._reset_sep_pipeline(redraw=False, keep_ops=True)
 
         self._dirty_tabs = {
             "raw": True,
@@ -1960,16 +1962,18 @@ class QCLAnalyzerApp:
         if self.sep_ext_signal is None:
             return
         self.sep_stack.append(
-            (self.sep_ext_signal.copy(), list(self.sep_history), self.sep_phase_res, self.sep_f_inst)
+            (self.sep_ext_signal.copy(), list(self.sep_history), list(self.sep_ops), self.sep_phase_res, self.sep_f_inst)
         )
         if len(self.sep_stack) > 15:
             self.sep_stack.pop(0)
 
-    def _reset_sep_pipeline(self, redraw: bool = True) -> None:
+    def _reset_sep_pipeline(self, redraw: bool = True, keep_ops: bool = False) -> None:
         if self.loaded is None:
             self.sep_ext_signal = None
             self.sep_slice_info = None
             self.sep_history = []
+            if not keep_ops:
+                self.sep_ops = []
             self.sep_stack = []
             self.sep_result = None
             self.sep_phase_res = None
@@ -2008,6 +2012,52 @@ class QCLAnalyzerApp:
         self.sep_stack = []
         self.sep_phase_res = None
         self.sep_f_inst = None
+        if not keep_ops:
+            self.sep_ops = []
+        elif self.sep_ops:
+            saved_ops = list(self.sep_ops)
+            self.sep_ops = []
+            try:
+                for op in saved_ops:
+                    kind = op[0]
+                    if kind == "high":
+                        _, fc, order = op
+                        self._sep_push_state()
+                        sig_in = self.sep_ext_signal - np.mean(self.sep_ext_signal)
+                        self.sep_ext_signal = apply_zero_phase_butter(sig_in, fc, order, fs, "high")
+                        self.sep_history.append(f"高通({self._fmt_freq_short(fc)},{order}阶)")
+                        self.sep_ops.append(op)
+                        self.sep_phase_res = None
+                        self.sep_f_inst = None
+                    elif kind == "low":
+                        _, fc, order = op
+                        self._sep_push_state()
+                        self.sep_ext_signal = apply_zero_phase_butter(self.sep_ext_signal, fc, order, fs, "low")
+                        self.sep_history.append(f"低通({self._fmt_freq_short(fc)},{order}阶)")
+                        self.sep_ops.append(op)
+                        self.sep_phase_res = None
+                        self.sep_f_inst = None
+                    elif kind == "notch":
+                        _, f0, bw = op
+                        self._sep_push_state()
+                        self.sep_ext_signal = apply_zero_phase_notch(self.sep_ext_signal, f0, bw, fs)
+                        self.sep_history.append(f"陷波({self._fmt_freq_short(f0)},BW={self._fmt_freq_short(bw)})")
+                        self.sep_ops.append(op)
+                        self.sep_phase_res = None
+                        self.sep_f_inst = None
+                    elif kind == "phase":
+                        _, smooth_ms = op
+                        self._sep_refresh_result()
+                        if self.sep_result is not None:
+                            t_seg, sig_seg, _, _ = self.sep_result
+                            self._sep_push_state()
+                            chain_label = " → ".join(self.sep_history)
+                            self.sep_phase_res = compute_hilbert_phase(sig_seg, t_seg, chain_label)
+                            self.sep_f_inst = compute_instantaneous_freq(self.sep_phase_res.phi_unwrap, fs, smooth_ms=smooth_ms)
+                            self.sep_history.append(f"相位/拍频提取(平滑={smooth_ms:g}ms)")
+                            self.sep_ops.append(op)
+            except Exception as exc:
+                self.log(f"[干涉分离重放跳过] {exc}")
         self._sep_refresh_result()
         self._sep_update_status()
         self._dirty_tabs["sep"] = True
@@ -2036,6 +2086,7 @@ class QCLAnalyzerApp:
         self.sep_f_inst = None
         fc_txt = self._fmt_freq_short(fc)
         self.sep_history.append(f"高通({fc_txt},{order}阶)")
+        self.sep_ops.append(("high", fc, order))
         self._sep_refresh_result()
         self._sep_update_status()
         if self.sep_result is not None:
@@ -2064,6 +2115,7 @@ class QCLAnalyzerApp:
         self.sep_f_inst = None
         fc_txt = self._fmt_freq_short(fc)
         self.sep_history.append(f"低通({fc_txt},{order}阶)")
+        self.sep_ops.append(("low", fc, order))
         self._sep_refresh_result()
         self._sep_update_status()
         if self.sep_result is not None:
@@ -2093,6 +2145,7 @@ class QCLAnalyzerApp:
         f0_txt = self._fmt_freq_short(f0)
         bw_txt = self._fmt_freq_short(bw)
         self.sep_history.append(f"陷波({f0_txt},BW={bw_txt})")
+        self.sep_ops.append(("notch", f0, bw))
         self._sep_refresh_result()
         self._sep_update_status()
         if self.sep_result is not None:
@@ -2124,6 +2177,7 @@ class QCLAnalyzerApp:
         self.sep_phase_res = res
         self.sep_f_inst = f_inst
         self.sep_history.append(f"相位/拍频提取(平滑={smooth_ms:g}ms)")
+        self.sep_ops.append(("phase", smooth_ms))
         self._sep_update_status()
         self.log(
             f"【干涉分离·相位提取】处理链: {chain_label} | 非线性度={res.nonlinearity*100:.4f}% | "
@@ -2135,9 +2189,10 @@ class QCLAnalyzerApp:
         if not self.sep_stack:
             messagebox.showinfo("提示", "当前没有可撤销的步骤。", parent=self.root)
             return
-        ext_sig, hist, phase_res, f_inst = self.sep_stack.pop()
+        ext_sig, hist, ops, phase_res, f_inst = self.sep_stack.pop()
         self.sep_ext_signal = ext_sig
         self.sep_history = hist
+        self.sep_ops = ops
         self.sep_phase_res = phase_res
         self.sep_f_inst = f_inst
         self._sep_refresh_result()
