@@ -59,7 +59,6 @@ from qcl_tool.signal_processing import (
     subtract_wms_2f_baseline,
 )
 from qcl_tool.nonlinearity import (
-    CorrectionPredictionResult,
     CycleNonlinearityResult,
     SNAPIDState,
     analyze_cycle_nonlinearity,
@@ -68,15 +67,18 @@ from qcl_tool.nonlinearity import (
     compute_snapid_next_waveform,
     compute_wiener_ilc_next_waveform,
     export_dg900_waveforms,
-    predict_correction_effect,
 )
 from qcl_tool.changelog import (
     APP_UPDATED_AT,
     APP_VERSION,
     CHANGELOG,
+    GuideSection,
+    USER_GUIDE_SECTIONS,
     VersionEntry,
     format_entry_text,
     format_full_changelog_text,
+    format_full_guide_text,
+    format_guide_section_text,
 )
 from qcl_tool.updater import (
     RELEASES_URL,
@@ -211,21 +213,17 @@ class QCLAnalyzerApp:
         self.ch2_override: Optional[tuple[str, np.ndarray]] = None
         self.nl_analysis: Optional[CycleNonlinearityResult] = None
         self.snapid_state: Optional[SNAPIDState] = None
-        self.nl_prediction: Optional[CorrectionPredictionResult] = None
         self._latest_manifest: Optional[dict] = None
         self._update_busy = False
 
         # 记录各选项卡是否需要重绘（全局点数或参数变化时置 True，切换页签或保存前按需绘制）
         self._dirty_tabs = {
             "raw": True,
-            "lp": True,
-            "hp": True,
-            "bp": True,
+            "filter": True,
             "hilbert": True,
             "sep": True,
             "wms2f": True,
             "nl": True,
-            "pred": True,
             "changelog": False,
         }
 
@@ -275,7 +273,8 @@ class QCLAnalyzerApp:
         self.var_f_max = tk.StringVar(value="150000")
         self.var_quick_freq = tk.StringVar(value="10")
 
-        # 低通参数
+        # 滤波处理（低通 / 高通 / 带通三合一子模式）参数
+        self.var_filter_mode = tk.StringVar(value="低通滤波")
         self.var_fc_low = tk.StringVar(value="100")
         self.var_order_low = tk.StringVar(value="4")
 
@@ -335,11 +334,6 @@ class QCLAnalyzerApp:
         self.var_nl_narb = tk.StringVar(value="5000")
         self.var_nl_afg_freq = tk.StringVar(value="50000")
         self.var_nl_stage = tk.StringVar(value="未分析")
-
-        # 矫正效果预估参数
-        self.var_pred_side = tk.StringVar(value="上扫 ROI")
-        self.var_pred_tau = tk.StringVar(value="0.35")
-        self.var_pred_noise = tk.BooleanVar(value=True)
 
         # 在线更新状态
         self.var_update_status = tk.StringVar(value=f"在线更新：就绪（官网：{WEBSITE_URL}）")
@@ -462,26 +456,20 @@ class QCLAnalyzerApp:
         self.notebook.pack(fill=tk.BOTH, expand=True)
 
         self.tab_raw = PlotTabFrame(self.notebook)
-        self.tab_lp = PlotTabFrame(self.notebook)
-        self.tab_hp = PlotTabFrame(self.notebook)
-        self.tab_bp = PlotTabFrame(self.notebook)
+        self.tab_filter = PlotTabFrame(self.notebook)
         self.tab_hilbert = PlotTabFrame(self.notebook, figsize=(10.5, 8.2))
         self.tab_sep = PlotTabFrame(self.notebook, figsize=(10.5, 8.2))
         self.tab_wms2f = PlotTabFrame(self.notebook, figsize=(10.5, 8.0))
         self.tab_nl = PlotTabFrame(self.notebook, figsize=(10.5, 7.6))
-        self.tab_pred = PlotTabFrame(self.notebook, figsize=(10.5, 7.6))
         self.tab_changelog = ttk.Frame(self.notebook)
 
         self.notebook.add(self.tab_raw, text="  原始波形与频谱  ")
-        self.notebook.add(self.tab_lp, text="  低通滤波  ")
-        self.notebook.add(self.tab_hp, text="  高通滤波  ")
-        self.notebook.add(self.tab_bp, text="  带通滤波  ")
+        self.notebook.add(self.tab_filter, text="  滤波处理  ")
         self.notebook.add(self.tab_hilbert, text="  希尔伯特相位  ")
         self.notebook.add(self.tab_sep, text="  干涉分离  ")
-        self.notebook.add(self.tab_wms2f, text="  路线二 2f 解调  ")
-        self.notebook.add(self.tab_nl, text="  非线性校正  ")
-        self.notebook.add(self.tab_pred, text="  矫正效果预估  ")
-        self.notebook.add(self.tab_changelog, text="  版本更新说明  ")
+        self.notebook.add(self.tab_wms2f, text="  2f解调  ")
+        self.notebook.add(self.tab_nl, text="  非线性矫正  ")
+        self.notebook.add(self.tab_changelog, text="  说明  ")
 
         self._populate_tab_controls()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
@@ -497,78 +485,78 @@ class QCLAnalyzerApp:
         )
         ttk.Button(b1, text="重置视图", command=self.tab_raw.reset_view).pack(side=tk.RIGHT)
 
-        # ---- Tab 2: 低通 ----
-        b2 = self.tab_lp.ctrl_bar
-        ttk.Label(b2, text="低通截止频率 fc_low (Hz):").pack(side=tk.LEFT)
-        ent_fc_lp = ttk.Entry(b2, textvariable=self.var_fc_low, width=10)
-        ent_fc_lp.pack(side=tk.LEFT, padx=(4, 10))
-        ent_fc_lp.bind("<Return>", lambda _e: self.update_lowpass_only())
-
-        ttk.Label(b2, text="阶数:").pack(side=tk.LEFT)
-        ent_ord_lp = ttk.Entry(b2, textvariable=self.var_order_low, width=5)
-        ent_ord_lp.pack(side=tk.LEFT, padx=(4, 10))
-        ent_ord_lp.bind("<Return>", lambda _e: self.update_lowpass_only())
-
-        ttk.Button(b2, text="更新低通", style="Accent.TButton", command=self.update_lowpass_only).pack(
-            side=tk.LEFT, padx=(0, 8)
+        # ---- Tab 2: 滤波处理（低通 / 高通 / 带通三合一子功能） ----
+        b_flt = self.tab_filter.ctrl_bar
+        ttk.Label(b_flt, text="滤波方式:", font=("Microsoft YaHei UI", 9, "bold"), foreground="#1F3A5F").pack(
+            side=tk.LEFT, padx=(0, 4)
         )
-        ttk.Button(b2, text="重置视图", command=self.tab_lp.reset_view).pack(side=tk.LEFT)
+        for m_txt in ("低通滤波", "高通滤波", "带通滤波"):
+            ttk.Radiobutton(
+                b_flt,
+                text=m_txt,
+                value=m_txt,
+                variable=self.var_filter_mode,
+                command=self._on_filter_mode_changed,
+            ).pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Button(b2, text="保存低通图片 (.png)", command=lambda: self._save_tab_png("lp")).pack(
-            side=tk.RIGHT, padx=(6, 0)
-        )
-        ttk.Button(b2, text="保存低通数据 (.csv)", command=self._save_lowpass_csv).pack(side=tk.RIGHT)
+        ttk.Separator(b_flt, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=(2, 10), pady=2)
 
-        # ---- Tab 3: 高通 ----
-        b3 = self.tab_hp.ctrl_bar
-        ttk.Label(b3, text="高通截止频率 fc_high (Hz):").pack(side=tk.LEFT)
-        ent_fc_hp = ttk.Entry(b3, textvariable=self.var_fc_high, width=10)
-        ent_fc_hp.pack(side=tk.LEFT, padx=(4, 10))
-        ent_fc_hp.bind("<Return>", lambda _e: self.update_highpass_only())
+        self.filter_param_host = ttk.Frame(b_flt)
+        self.filter_param_host.pack(side=tk.LEFT)
 
-        ttk.Label(b3, text="阶数:").pack(side=tk.LEFT)
-        ent_ord_hp = ttk.Entry(b3, textvariable=self.var_order_high, width=5)
-        ent_ord_hp.pack(side=tk.LEFT, padx=(4, 10))
-        ent_ord_hp.bind("<Return>", lambda _e: self.update_highpass_only())
+        # 子面板 A: 低通参数
+        self.filter_frame_lp = ttk.Frame(self.filter_param_host)
+        ttk.Label(self.filter_frame_lp, text="低通 fc_low:").pack(side=tk.LEFT)
+        ent_fc_lp = ttk.Entry(self.filter_frame_lp, textvariable=self.var_fc_low, width=9)
+        ent_fc_lp.pack(side=tk.LEFT, padx=(4, 8))
+        ent_fc_lp.bind("<Return>", lambda _e: self.update_active_filter_only())
+        ttk.Label(self.filter_frame_lp, text="阶数:").pack(side=tk.LEFT)
+        ent_ord_lp = ttk.Entry(self.filter_frame_lp, textvariable=self.var_order_low, width=4)
+        ent_ord_lp.pack(side=tk.LEFT, padx=(4, 8))
+        ent_ord_lp.bind("<Return>", lambda _e: self.update_active_filter_only())
 
-        ttk.Button(b3, text="更新高通", style="Accent.TButton", command=self.update_highpass_only).pack(
-            side=tk.LEFT, padx=(0, 8)
-        )
-        ttk.Button(b3, text="重置视图", command=self.tab_hp.reset_view).pack(side=tk.LEFT)
+        # 子面板 B: 高通参数
+        self.filter_frame_hp = ttk.Frame(self.filter_param_host)
+        ttk.Label(self.filter_frame_hp, text="高通 fc_high:").pack(side=tk.LEFT)
+        ent_fc_hp = ttk.Entry(self.filter_frame_hp, textvariable=self.var_fc_high, width=9)
+        ent_fc_hp.pack(side=tk.LEFT, padx=(4, 8))
+        ent_fc_hp.bind("<Return>", lambda _e: self.update_active_filter_only())
+        ttk.Label(self.filter_frame_hp, text="阶数:").pack(side=tk.LEFT)
+        ent_ord_hp = ttk.Entry(self.filter_frame_hp, textvariable=self.var_order_high, width=4)
+        ent_ord_hp.pack(side=tk.LEFT, padx=(4, 8))
+        ent_ord_hp.bind("<Return>", lambda _e: self.update_active_filter_only())
 
-        ttk.Button(b3, text="保存高通图片 (.png)", command=lambda: self._save_tab_png("hp")).pack(
-            side=tk.RIGHT, padx=(6, 0)
-        )
-        ttk.Button(b3, text="保存高通数据 (.csv)", command=self._save_highpass_csv).pack(side=tk.RIGHT)
-
-        # ---- Tab 4: 带通 ----
-        b_bp = self.tab_bp.ctrl_bar
-        ttk.Label(b_bp, text="带通下限 f_low (Hz):").pack(side=tk.LEFT)
-        ent_bpl_tab = ttk.Entry(b_bp, textvariable=self.var_bp_low, width=8)
-        ent_bpl_tab.pack(side=tk.LEFT, padx=(4, 8))
-        ent_bpl_tab.bind("<Return>", lambda _e: self.update_bandpass_only())
-
-        ttk.Label(b_bp, text="上限 f_high (Hz):").pack(side=tk.LEFT)
-        ent_bph_tab = ttk.Entry(b_bp, textvariable=self.var_bp_high, width=8)
-        ent_bph_tab.pack(side=tk.LEFT, padx=(4, 8))
-        ent_bph_tab.bind("<Return>", lambda _e: self.update_bandpass_only())
-
-        ttk.Label(b_bp, text="阶数:").pack(side=tk.LEFT)
-        ent_ord_bp = ttk.Entry(b_bp, textvariable=self.var_order_bp, width=5)
+        # 子面板 C: 带通参数
+        self.filter_frame_bp = ttk.Frame(self.filter_param_host)
+        ttk.Label(self.filter_frame_bp, text="下限 f_low:").pack(side=tk.LEFT)
+        ent_bpl_tab = ttk.Entry(self.filter_frame_bp, textvariable=self.var_bp_low, width=8)
+        ent_bpl_tab.pack(side=tk.LEFT, padx=(4, 6))
+        ent_bpl_tab.bind("<Return>", lambda _e: self.update_active_filter_only())
+        ttk.Label(self.filter_frame_bp, text="上限 f_high:").pack(side=tk.LEFT)
+        ent_bph_tab = ttk.Entry(self.filter_frame_bp, textvariable=self.var_bp_high, width=8)
+        ent_bph_tab.pack(side=tk.LEFT, padx=(4, 6))
+        ent_bph_tab.bind("<Return>", lambda _e: self.update_active_filter_only())
+        ttk.Label(self.filter_frame_bp, text="阶数:").pack(side=tk.LEFT)
+        ent_ord_bp = ttk.Entry(self.filter_frame_bp, textvariable=self.var_order_bp, width=4)
         ent_ord_bp.pack(side=tk.LEFT, padx=(4, 8))
-        ent_ord_bp.bind("<Return>", lambda _e: self.update_bandpass_only())
+        ent_ord_bp.bind("<Return>", lambda _e: self.update_active_filter_only())
 
-        ttk.Button(b_bp, text="更新带通", style="Accent.TButton", command=self.update_bandpass_only).pack(
-            side=tk.LEFT, padx=(0, 8)
-        )
-        ttk.Button(b_bp, text="重置视图", command=self.tab_bp.reset_view).pack(side=tk.LEFT)
+        ttk.Label(b_flt, text="(支持 k/M)", foreground="#6B7280").pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            b_flt,
+            text="更新当前滤波",
+            style="Accent.TButton",
+            command=self.update_active_filter_only,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(b_flt, text="重置视图", command=self.tab_filter.reset_view).pack(side=tk.LEFT)
 
-        ttk.Button(b_bp, text="保存带通图片 (.png)", command=lambda: self._save_tab_png("bp")).pack(
+        ttk.Button(b_flt, text="保存滤波图片 (.png)", command=lambda: self._save_tab_png("filter")).pack(
             side=tk.RIGHT, padx=(6, 0)
         )
-        ttk.Button(b_bp, text="保存带通数据 (.csv)", command=self._save_bandpass_csv).pack(side=tk.RIGHT)
+        ttk.Button(b_flt, text="保存当前滤波数据 (.csv)", command=self._save_active_filter_csv).pack(side=tk.RIGHT)
+        self._sync_filter_mode_controls()
 
-        # ---- Tab 5: 希尔伯特 ----
+        # ---- Tab 3: 希尔伯特 ----
         b4 = self.tab_hilbert.ctrl_bar
         h_r1 = ttk.Frame(b4)
         h_r1.pack(fill=tk.X, pady=(0, 4))
@@ -576,9 +564,9 @@ class QCLAnalyzerApp:
         cmb_src = ttk.Combobox(
             h_r1,
             textvariable=self.var_hilbert_src,
-            values=("原始信号", "低通后信号", "高通后信号", "带通后信号"),
+            values=("原始信号", "低通后信号", "高通后信号", "带通后信号", "干涉分离结果"),
             state="readonly",
-            width=11,
+            width=12,
         )
         cmb_src.pack(side=tk.LEFT, padx=(4, 8))
         cmb_src.bind("<<ComboboxSelected>>", lambda _e: self.update_hilbert_only())
@@ -862,37 +850,7 @@ class QCLAnalyzerApp:
         )
         self._update_nl_algo_params()
 
-        # ---- Tab 7: 矫正效果预估 ----
-        b7 = self.tab_pred.ctrl_bar
-        ttk.Label(b7, text="对比扫频:").pack(side=tk.LEFT)
-        cmb_pside = ttk.Combobox(
-            b7,
-            textvariable=self.var_pred_side,
-            values=("上扫 ROI", "下扫 ROI"),
-            state="readonly",
-            width=10,
-        )
-        cmb_pside.pack(side=tk.LEFT, padx=(4, 10))
-        cmb_pside.bind("<<ComboboxSelected>>", lambda _e: self._draw_pred())
-
-        ttk.Label(b7, text="热滞后假设 τ_th (ms):").pack(side=tk.LEFT)
-        ent_ptau = ttk.Entry(b7, textvariable=self.var_pred_tau, width=6)
-        ent_ptau.pack(side=tk.LEFT, padx=(4, 10))
-        ent_ptau.bind("<Return>", lambda _e: self.run_nl_predict())
-
-        ttk.Checkbutton(b7, text="叠加实测底噪", variable=self.var_pred_noise, command=self.run_nl_predict).pack(
-            side=tk.LEFT, padx=(0, 10)
-        )
-        ttk.Button(b7, text="运行效果预估", style="Accent.TButton", command=self.run_nl_predict).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
-        ttk.Button(b7, text="重置视图", command=self.tab_pred.reset_view).pack(side=tk.LEFT)
-
-        ttk.Button(b7, text="保存预估图片 (.png)", command=lambda: self._save_tab_png("pred")).pack(
-            side=tk.RIGHT
-        )
-
-        # ---- Tab 8: 版本更新说明 ----
+        # ---- Tab 7: 说明（软件全场景使用指南 + 版本更新历史与在线更新） ----
         self._build_changelog_tab()
 
     def log(self, msg: str) -> None:
@@ -977,7 +935,6 @@ class QCLAnalyzerApp:
 
         # 同步检查 CH2（若同一 CSV 含 CH2 则自动使用；否则若外部 CH2 点数不匹配则清空）
         self.nl_analysis = None
-        self.nl_prediction = None
         self.wms2f_result = None
         self.sep_ops = []
         if sig.ch2_data is not None:
@@ -1104,24 +1061,21 @@ class QCLAnalyzerApp:
         if raw_peaks:
             self.log(f"【原始 Top-5 谱峰】{self._format_peaks_inline(raw_peaks)}")
 
-        # 同步计算低通、高通、带通、希尔伯特，保证切换任何选项卡都能立即看到最新结果
+        # 同步计算低通、高通、带通、干涉分离、希尔伯特，保证切换任何选项卡都能立即看到最新结果
         self._compute_lowpass(fs, start_idx, actual_n, buf_time, silent_error=True)
         self._compute_highpass(fs, start_idx, actual_n, buf_time, silent_error=True)
         self._compute_bandpass(fs, start_idx, actual_n, buf_time, silent_error=True)
-        self._compute_hilbert(silent_error=True)
         self._reset_sep_pipeline(redraw=False, keep_ops=True)
+        self._compute_hilbert(silent_error=True)
         self.wms2f_result = None
 
         self._dirty_tabs = {
             "raw": True,
-            "lp": True,
-            "hp": True,
-            "bp": True,
+            "filter": True,
             "hilbert": True,
             "sep": True,
             "wms2f": True,
             "nl": True,
-            "pred": True,
             "changelog": False,
         }
         self._redraw_current_tab(f_max=f_max)
@@ -1132,7 +1086,7 @@ class QCLAnalyzerApp:
         if self.loaded is None:
             return False
         try:
-            fc_low = float(self.var_fc_low.get().strip())
+            fc_low = self._parse_freq_hz(self.var_fc_low.get())
             order_low = int(float(self.var_order_low.get().strip()))
             res = apply_buffered_filter(
                 self.loaded.data, start_idx, n_plot, fs, buf_time, fc_low, order_low, "low"
@@ -1150,7 +1104,7 @@ class QCLAnalyzerApp:
             self.log(f"[警告] {res.warning_msg}")
         if res.vpp is not None:
             self.log(
-                f"【低通 fc={res.fc:g}Hz】Vpp = {res.vpp*1000:.2f} mV "
+                f"【低通 fc={self._fmt_freq_short(res.fc)}】Vpp = {res.vpp*1000:.2f} mV "
                 f"(Vmax={res.vmax:.4f} V @{res.t_max:.4f}s, Vmin={res.vmin:.4f} V @{res.t_min:.4f}s)"
             )
         return True
@@ -1161,7 +1115,7 @@ class QCLAnalyzerApp:
         if self.loaded is None:
             return False
         try:
-            fc_high = float(self.var_fc_high.get().strip())
+            fc_high = self._parse_freq_hz(self.var_fc_high.get())
             order_high = int(float(self.var_order_high.get().strip()))
             res = apply_buffered_filter(
                 self.loaded.data, start_idx, n_plot, fs, buf_time, fc_high, order_high, "high"
@@ -1180,7 +1134,7 @@ class QCLAnalyzerApp:
         f_max = self._safe_float(self.var_f_max.get(), 150000.0)
         hp_peaks = find_top_spectrum_peaks(res.f, res.p1, top_k=5, f_max=f_max, min_sep_hz=self._effective_peak_sep(f_max))
         pk_txt = f" | Top-5: {self._format_peaks_inline(hp_peaks)}" if hp_peaks else ""
-        self.log(f"【高通 fc={res.fc:g}Hz】计算完成（{len(res.signal):,} 点）{pk_txt}")
+        self.log(f"【高通 fc={self._fmt_freq_short(res.fc)}】计算完成（{len(res.signal):,} 点）{pk_txt}")
         return True
 
     def _compute_bandpass(
@@ -1189,8 +1143,8 @@ class QCLAnalyzerApp:
         if self.loaded is None:
             return False
         try:
-            f_l = float(self.var_bp_low.get().strip())
-            f_h = float(self.var_bp_high.get().strip())
+            f_l = self._parse_freq_hz(self.var_bp_low.get())
+            f_h = self._parse_freq_hz(self.var_bp_high.get())
             order_bp = int(float(self.var_order_bp.get().strip()))
             res = apply_buffered_bandpass(
                 self.loaded.data, start_idx, n_plot, fs, buf_time, f_l, f_h, order=order_bp
@@ -1214,7 +1168,7 @@ class QCLAnalyzerApp:
         bp_peaks = find_top_spectrum_peaks(res.f, res.p1, top_k=5, f_max=f_max, min_sep_hz=self._effective_peak_sep(f_max))
         pk_txt = f" | Top-5: {self._format_peaks_inline(bp_peaks)}" if bp_peaks else ""
         self.log(
-            f"【带通 {f_l:g}~{f_h:g}Hz】计算完成（{len(res.signal):,} 点，RMS={rms_mv:.2f} mV, Vpp={vpp_mv:.2f} mV）{pk_txt}"
+            f"【带通 {self._fmt_freq_short(f_l)}~{self._fmt_freq_short(f_h)}】计算完成（{len(res.signal):,} 点，RMS={rms_mv:.2f} mV, Vpp={vpp_mv:.2f} mV）{pk_txt}"
         )
         return True
 
@@ -1243,19 +1197,25 @@ class QCLAnalyzerApp:
                 sig_in = self.hp_result.signal
                 src_label = src
             elif src == "带通后信号":
-                f_l = float(self.var_bp_low.get().strip())
-                f_h = float(self.var_bp_high.get().strip())
+                f_l = self._parse_freq_hz(self.var_bp_low.get())
+                f_h = self._parse_freq_hz(self.var_bp_high.get())
                 order_bp = int(float(self.var_order_bp.get().strip()))
                 bp = apply_buffered_bandpass(
                     self.loaded.data, start_idx, actual_n, fs, buf_time, f_l, f_h, order=order_bp
                 )
                 self.bp_result = bp
                 self.bp_band = (f_l, f_h)
-                self._dirty_tabs["bp"] = True
+                if self.var_filter_mode.get() == "带通滤波":
+                    self._dirty_tabs["filter"] = True
                 if bp.warning_msg:
                     self.log(f"[警告] {bp.warning_msg}")
                 sig_in = bp.signal
-                src_label = f"带通({f_l:g}~{f_h:g}Hz)"
+                src_label = f"带通({self._fmt_freq_short(f_l)}~{self._fmt_freq_short(f_h)})"
+            elif src == "干涉分离结果":
+                if self.sep_result is None or len(self.sep_result[1]) != actual_n:
+                    raise ValueError("当前没有匹配的干涉分离结果，请先在【干涉分离】页执行滤波")
+                sig_in = self.sep_result[1]
+                src_label = "干涉分离(" + "→".join(self.sep_history) + ")"
             else:
                 raise ValueError(f"未知希尔伯特输入源: {src}")
 
@@ -1277,6 +1237,34 @@ class QCLAnalyzerApp:
         self.log(f"【希尔伯特 ({src_label})】非线性度 = {res.nonlinearity * 100:.4f} %")
         return True
 
+    def _sync_filter_mode_controls(self) -> None:
+        self.filter_frame_lp.pack_forget()
+        self.filter_frame_hp.pack_forget()
+        self.filter_frame_bp.pack_forget()
+        mode = self.var_filter_mode.get()
+        if mode == "高通滤波":
+            self.filter_frame_hp.pack(side=tk.LEFT)
+        elif mode == "带通滤波":
+            self.filter_frame_bp.pack(side=tk.LEFT)
+        else:
+            self.filter_frame_lp.pack(side=tk.LEFT)
+
+    def _on_filter_mode_changed(self) -> None:
+        self._sync_filter_mode_controls()
+        if self.loaded is not None:
+            f_max = self._safe_float(self.var_f_max.get(), 150000.0)
+            self._draw_filter(f_max)
+            self._dirty_tabs["filter"] = False
+
+    def update_active_filter_only(self) -> None:
+        mode = self.var_filter_mode.get()
+        if mode == "高通滤波":
+            self.update_highpass_only()
+        elif mode == "带通滤波":
+            self.update_bandpass_only()
+        else:
+            self.update_lowpass_only()
+
     def update_lowpass_only(self) -> None:
         if self.loaded is None:
             return
@@ -1286,11 +1274,11 @@ class QCLAnalyzerApp:
             messagebox.showerror("参数错误", str(exc), parent=self.root)
             return
         if self._compute_lowpass(fs, start_idx, n_plot, buf_time, silent_error=False):
-            self._dirty_tabs["lp"] = True
+            self._dirty_tabs["filter"] = True
             if self.var_hilbert_src.get() == "低通后信号":
                 self._compute_hilbert(silent_error=True)
                 self._dirty_tabs["hilbert"] = True
-            self._redraw_tab("lp", f_max)
+            self._redraw_tab("filter", f_max)
 
     def update_highpass_only(self) -> None:
         if self.loaded is None:
@@ -1301,11 +1289,11 @@ class QCLAnalyzerApp:
             messagebox.showerror("参数错误", str(exc), parent=self.root)
             return
         if self._compute_highpass(fs, start_idx, n_plot, buf_time, silent_error=False):
-            self._dirty_tabs["hp"] = True
+            self._dirty_tabs["filter"] = True
             if self.var_hilbert_src.get() == "高通后信号":
                 self._compute_hilbert(silent_error=True)
                 self._dirty_tabs["hilbert"] = True
-            self._redraw_tab("hp", f_max)
+            self._redraw_tab("filter", f_max)
 
     def update_bandpass_only(self) -> None:
         if self.loaded is None:
@@ -1316,11 +1304,11 @@ class QCLAnalyzerApp:
             messagebox.showerror("参数错误", str(exc), parent=self.root)
             return
         if self._compute_bandpass(fs, start_idx, n_plot, buf_time, silent_error=False):
-            self._dirty_tabs["bp"] = True
+            self._dirty_tabs["filter"] = True
             if self.var_hilbert_src.get() == "带通后信号":
                 self._compute_hilbert(silent_error=True)
                 self._dirty_tabs["hilbert"] = True
-            self._redraw_tab("bp", f_max)
+            self._redraw_tab("filter", f_max)
 
     def update_hilbert_only(self) -> None:
         if self.loaded is None:
@@ -1335,7 +1323,7 @@ class QCLAnalyzerApp:
     # ------------------------------------------------------------------
     def _current_tab_key(self) -> str:
         idx = self.notebook.index(self.notebook.select())
-        return ("raw", "lp", "hp", "bp", "hilbert", "sep", "wms2f", "nl", "pred", "changelog")[idx]
+        return ("raw", "filter", "hilbert", "sep", "wms2f", "nl", "changelog")[idx]
 
     def _on_tab_changed(self, _event) -> None:
         key = self._current_tab_key()
@@ -1349,12 +1337,8 @@ class QCLAnalyzerApp:
     def _redraw_tab(self, key: str, f_max: float) -> None:
         if key == "raw":
             self._draw_raw(f_max)
-        elif key == "lp":
-            self._draw_lowpass(f_max)
-        elif key == "hp":
-            self._draw_highpass(f_max)
-        elif key == "bp":
-            self._draw_bandpass(f_max)
+        elif key == "filter":
+            self._draw_filter(f_max)
         elif key == "hilbert":
             self._draw_hilbert()
         elif key == "sep":
@@ -1363,8 +1347,6 @@ class QCLAnalyzerApp:
             self._draw_wms2f()
         elif key == "nl":
             self._draw_nl()
-        elif key == "pred":
-            self._draw_pred()
         elif key == "changelog":
             pass
         self._dirty_tabs[key] = False
@@ -1452,14 +1434,23 @@ class QCLAnalyzerApp:
         self.tab_raw.canvas.draw_idle()
         self.tab_raw.toolbar.update()
 
+    def _draw_filter(self, f_max: float) -> None:
+        mode = self.var_filter_mode.get()
+        if mode == "高通滤波":
+            self._draw_highpass(f_max)
+        elif mode == "带通滤波":
+            self._draw_bandpass(f_max)
+        else:
+            self._draw_lowpass(f_max)
+
     def _draw_lowpass(self, f_max: float) -> None:
-        fig = self.tab_lp.figure
+        fig = self.tab_filter.figure
         fig.clear()
         if self.lp_result is None:
             ax = fig.add_subplot(1, 1, 1)
             ax.text(0.5, 0.5, "暂无低通结果（请检查文件是否已加载或截止频率设置）", ha="center", va="center")
             ax.axis("off")
-            self.tab_lp.canvas.draw_idle()
+            self.tab_filter.canvas.draw_idle()
             return
 
         res = self.lp_result
@@ -1485,97 +1476,97 @@ class QCLAnalyzerApp:
                 fontweight="bold",
                 bbox=dict(boxstyle="round,pad=0.3", facecolor="white", edgecolor="#D95319"),
             )
-        ax1.set_title(f"低通滤波后时域波形，fc={res.fc:g} Hz（{res.order} 阶）")
+        fc_txt = self._fmt_freq_short(res.fc)
+        ax1.set_title(f"低通滤波后时域波形，fc={fc_txt}（{res.order} 阶）")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
         ax2.plot(res.f, res.p1, color="#0072BD", linewidth=1.0)
-        ax2.set_title(f"低通滤波后频谱，fc={res.fc:g} Hz")
+        ax2.set_title(f"低通滤波后频谱，fc={fc_txt}")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")
         ax2.set_xlim(0, f_max)
         ax2.grid(True, alpha=0.35)
 
-        fig.suptitle(f"【低通】起始点 = {start_idx}，片段点数 = {len(res.signal):,}，采样率 = {fs/1000:g} kS/s")
+        fig.suptitle(f"【滤波处理 · 低通】起始点 = {start_idx}，片段点数 = {len(res.signal):,}，采样率 = {self._fmt_fs_short(fs)}")
         fig.tight_layout(rect=(0, 0, 1, 0.95))
-        self.tab_lp.canvas.draw_idle()
-        self.tab_lp.toolbar.update()
+        self.tab_filter.canvas.draw_idle()
+        self.tab_filter.toolbar.update()
 
     def _draw_highpass(self, f_max: float) -> None:
-        fig = self.tab_hp.figure
+        fig = self.tab_filter.figure
         fig.clear()
         if self.hp_result is None:
             ax = fig.add_subplot(1, 1, 1)
             ax.text(0.5, 0.5, "暂无高通结果（请检查文件是否已加载或截止频率设置）", ha="center", va="center")
             ax.axis("off")
-            self.tab_hp.canvas.draw_idle()
+            self.tab_filter.canvas.draw_idle()
             return
 
         res = self.hp_result
         fs = self._safe_float(self.var_fs.get(), 50000.0)
         start_idx = int(self._safe_float(self.var_start_idx.get(), 1))
+        fc_txt = self._fmt_freq_short(res.fc)
 
         ax1 = fig.add_subplot(2, 1, 1)
         ax1.plot(res.t, res.signal, color="#2E8B57", linewidth=1.1)
-        ax1.set_title(f"高通滤波后时域波形，fc={res.fc:g} Hz（{res.order} 阶）")
+        ax1.set_title(f"高通滤波后时域波形，fc={fc_txt}（{res.order} 阶）")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
         ax2.plot(res.f, res.p1, color="#2E8B57", linewidth=1.0)
-        ax2.set_title(f"高通滤波后频谱，fc={res.fc:g} Hz")
+        ax2.set_title(f"高通滤波后频谱，fc={fc_txt}")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")
         ax2.set_xlim(0, f_max)
         ax2.grid(True, alpha=0.35)
         self._annotate_top_peaks(ax2, res.f, res.p1, f_max)
 
-        fig.suptitle(f"【高通】起始点 = {start_idx}，片段点数 = {len(res.signal):,}，采样率 = {fs/1000:g} kS/s")
+        fig.suptitle(f"【滤波处理 · 高通】起始点 = {start_idx}，片段点数 = {len(res.signal):,}，采样率 = {self._fmt_fs_short(fs)}")
         fig.tight_layout(rect=(0, 0, 1, 0.95))
-        self.tab_hp.canvas.draw_idle()
-        self.tab_hp.toolbar.update()
+        self.tab_filter.canvas.draw_idle()
+        self.tab_filter.toolbar.update()
 
     def _draw_bandpass(self, f_max: float) -> None:
-        fig = self.tab_bp.figure
+        fig = self.tab_filter.figure
         fig.clear()
         if self.bp_result is None:
             ax = fig.add_subplot(1, 1, 1)
             ax.text(0.5, 0.5, "暂无带通结果（请检查文件是否已加载或上下限频率设置）", ha="center", va="center")
             ax.axis("off")
-            self.tab_bp.canvas.draw_idle()
+            self.tab_filter.canvas.draw_idle()
             return
 
         res = self.bp_result
-        f_l, f_h = self.bp_band if self.bp_band is not None else (
-            self._safe_float(self.var_bp_low.get(), 2000.0),
-            res.fc,
-        )
+        f_l, f_h = self.bp_band if self.bp_band is not None else (2000.0, res.fc)
         fs = self._safe_float(self.var_fs.get(), 50000.0)
         start_idx = int(self._safe_float(self.var_start_idx.get(), 1))
+        band_txt = f"{self._fmt_freq_short(f_l)} ~ {self._fmt_freq_short(f_h)}"
 
         ax1 = fig.add_subplot(2, 1, 1)
         ax1.plot(res.t, res.signal, color="#7C3AED", linewidth=1.1)
-        ax1.set_title(f"带通滤波后时域波形，{f_l:g} ~ {f_h:g} Hz（{res.order} 阶）")
+        ax1.set_title(f"带通滤波后时域波形，{band_txt}（{res.order} 阶）")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
         ax2.plot(res.f, res.p1, color="#7C3AED", linewidth=1.0)
-        ax2.set_title(f"带通滤波后频谱，{f_l:g} ~ {f_h:g} Hz")
+        ax2.set_title(f"带通滤波后频谱，{band_txt}")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")
         ax2.set_xlim(0, f_max)
         ax2.grid(True, alpha=0.35)
         self._annotate_top_peaks(ax2, res.f, res.p1, f_max)
 
-        fig.suptitle(f"【带通】起始点 = {start_idx}，片段点数 = {len(res.signal):,}，采样率 = {fs/1000:g} kS/s")
+        fig.suptitle(f"【滤波处理 · 带通】起始点 = {start_idx}，片段点数 = {len(res.signal):,}，采样率 = {self._fmt_fs_short(fs)}")
         fig.tight_layout(rect=(0, 0, 1, 0.95))
-        self.tab_bp.canvas.draw_idle()
-        self.tab_bp.toolbar.update()
+        self.tab_filter.canvas.draw_idle()
+        self.tab_filter.toolbar.update()
 
     def _sync_hilbert_roi_controls(self) -> None:
         if self.var_hilbert_roi_only.get():
@@ -1853,7 +1844,6 @@ class QCLAnalyzerApp:
             f"【预插值 PI ({ref_tag})】已生成第一轮预失真驱动波形 u_1（{state.n_arb} 点，"
             f"电压范围 {state.u_period.min():.4f} ~ {state.u_period.max():.4f} V）"
         )
-        self._dirty_tabs["pred"] = True
         self._draw_nl()
 
     def _update_nl_algo_params(self, _event=None) -> None:
@@ -1950,15 +1940,12 @@ class QCLAnalyzerApp:
             f"（{param_desc}，当前上/下扫 RMS={self.nl_analysis.up.rms_err_ghz*1e3:.1f}/{self.nl_analysis.down.rms_err_ghz*1e3:.1f} MHz，"
             f"电压范围 {new_state.u_period.min():.4f} ~ {new_state.u_period.max():.4f} V）"
         )
-        self._dirty_tabs["pred"] = True
         self._draw_nl()
 
     def reset_nl_state(self) -> None:
         self.snapid_state = None
-        self.nl_prediction = None
         self.var_nl_stage.set("已重置迭代" if self.nl_analysis else "未分析")
         self.log("【非线性校正】已重置迭代状态。")
-        self._dirty_tabs["pred"] = True
         self._draw_nl()
 
     def export_nl_dg900(self) -> None:
@@ -2068,6 +2055,9 @@ class QCLAnalyzerApp:
         t = np.arange(actual_n, dtype=np.float64) / fs
         f, p1 = compute_fft_single_sided(sig, fs)
         self.sep_result = (t, sig, f, p1)
+        if self.var_hilbert_src.get() == "干涉分离结果":
+            self._compute_hilbert(silent_error=True)
+            self._dirty_tabs["hilbert"] = True
 
     def _sep_push_state(self) -> None:
         if self.sep_ext_signal is None:
@@ -2809,169 +2799,6 @@ class QCLAnalyzerApp:
         self.tab_nl.toolbar.update()
 
     # ------------------------------------------------------------------
-    # Tab 7: 矫正效果预估
-    # ------------------------------------------------------------------
-    def run_nl_predict(self) -> bool:
-        if self.loaded is None:
-            messagebox.showinfo("提示", "请先加载干涉信号数据文件。", parent=self.root)
-            return False
-        if self.nl_analysis is None:
-            if not self.run_nl_analyze():
-                return False
-        if self.snapid_state is None:
-            self.run_nl_preinterp()
-            if self.snapid_state is None:
-                return False
-
-        try:
-            tau_ms = float(self.var_pred_tau.get().strip())
-            if tau_ms < 0:
-                raise ValueError("热滞后时间常数 τ_th 不能为负数")
-            include_noise = bool(self.var_pred_noise.get())
-            pred = predict_correction_effect(
-                self.nl_analysis,
-                self.snapid_state.u_period,
-                iteration=self.snapid_state.iteration,
-                tau_th_ms=tau_ms,
-                include_noise=include_noise,
-            )
-        except Exception as exc:
-            messagebox.showerror("效果预估失败", str(exc), parent=self.root)
-            return False
-
-        self.nl_prediction = pred
-        self._dirty_tabs["pred"] = False
-        self.log(
-            f"【效果预估 u_{pred.iteration}, τ_th={pred.tau_th_ms:g}ms】"
-            f"上扫: NL {pred.up.orig_rel_nl_pct:.2f}% -> {pred.up.pred_rel_nl_pct:.2f}% "
-            f"(FWHM {pred.up.orig_fwhm_hz:.0f}->{pred.up.pred_fwhm_hz:.0f} Hz, 峰值x{pred.up.peak_gain_x:.2f}) | "
-            f"下扫: NL {pred.down.orig_rel_nl_pct:.2f}% -> {pred.down.pred_rel_nl_pct:.2f}% "
-            f"(FWHM {pred.down.orig_fwhm_hz:.0f}->{pred.down.pred_fwhm_hz:.0f} Hz, 峰值x{pred.down.peak_gain_x:.2f})"
-        )
-        self._draw_pred()
-        return True
-
-    def _draw_pred(self) -> None:
-        fig = self.tab_pred.figure
-        fig.clear()
-        if self.nl_prediction is None:
-            # 如果已有分析与生成波形，切换页签时自动算一次预估
-            if self.nl_analysis is not None and self.snapid_state is not None:
-                if self.run_nl_predict():
-                    return
-            ax = fig.add_subplot(1, 1, 1)
-            ax.text(
-                0.5,
-                0.5,
-                "点击上方【运行效果预估】可模拟施加预失真波形 u_n 后的预期改善效果\n"
-                "（包含拍频主峰收窄与幅值增益、瞬时拍频平坦化及残余非线性度对比）",
-                ha="center",
-                va="center",
-                fontsize=10.5,
-                color="#374151",
-            )
-            ax.axis("off")
-            self.tab_pred.canvas.draw_idle()
-            return
-
-        pred = self.nl_prediction
-        sp = pred.up if self.var_pred_side.get() == "上扫 ROI" else pred.down
-        side_cn = "上扫 ROI" if sp.side == "up" else "下扫 ROI"
-        t_ms = sp.t_roi * 1e3
-
-        # 子图1: ROI 拍频频谱对比
-        ax1 = fig.add_subplot(2, 2, 1)
-        ax1.plot(
-            sp.orig_fft_f / 1e3,
-            sp.orig_fft_p1 * 1e3,
-            color="#DC2626",
-            linestyle="--",
-            linewidth=1.2,
-            label=f"校正前 (FWHM={sp.orig_fwhm_hz:.0f} Hz)",
-        )
-        ax1.plot(
-            sp.pred_fft_f / 1e3,
-            sp.pred_fft_p1 * 1e3,
-            color="#059669",
-            linewidth=1.5,
-            label=f"u_{pred.iteration} 预估 (FWHM={sp.pred_fwhm_hz:.0f} Hz)",
-        )
-        f_lo = max(0.0, min(sp.orig_f_peak_hz, sp.pred_f_peak_hz) / 1e3 - 8.0)
-        f_hi = max(sp.orig_f_peak_hz, sp.pred_f_peak_hz) / 1e3 + 8.0
-        ax1.set_xlim(f_lo, f_hi)
-        ax1.set_title(f"{side_cn} 拍频频谱对比（主峰预估提升 x{sp.peak_gain_x:.2f}）")
-        ax1.set_xlabel("Frequency (kHz)")
-        ax1.set_ylabel("Amplitude (mV)")
-        ax1.legend(loc="best", fontsize=8)
-        ax1.grid(True, alpha=0.35)
-
-        # 子图2: ROI 瞬时拍频对比
-        ax2 = fig.add_subplot(2, 2, 2)
-        ax2.plot(t_ms, sp.orig_f_inst_roi / 1e3, color="#DC2626", linestyle="--", linewidth=1.2, label="校正前实测 f_b(t)")
-        ax2.plot(t_ms, sp.pred_f_inst_roi / 1e3, color="#059669", linewidth=1.4, label=f"u_{pred.iteration} 预估 f_b(t)")
-        ax2.set_title(f"{side_cn} 瞬时拍频平坦化对比")
-        ax2.set_xlabel("半周期内时间 (ms)")
-        ax2.set_ylabel("瞬时拍频 (kHz)")
-        ax2.legend(loc="best", fontsize=8)
-        ax2.grid(True, alpha=0.35)
-
-        # 子图3: ROI 光频非线性误差对比
-        ax3 = fig.add_subplot(2, 2, 3)
-        ax3.plot(t_ms, sp.orig_err_ghz, color="#DC2626", linestyle="--", linewidth=1.2, label=f"校正前 ({sp.orig_rel_nl_pct:.2f}%)")
-        ax3.plot(t_ms, sp.pred_err_ghz, color="#059669", linewidth=1.4, label=f"u_{pred.iteration} 预估 ({sp.pred_rel_nl_pct:.2f}%)")
-        ax3.axhline(0.0, color="#6B7280", linestyle=":", linewidth=0.9)
-        ax3.set_title(f"{side_cn} 光频非线性误差 e(t) 对比")
-        ax3.set_xlabel("半周期内时间 (ms)")
-        ax3.set_ylabel("光频误差 (GHz)")
-        ax3.legend(loc="best", fontsize=8)
-        ax3.grid(True, alpha=0.35)
-
-        # 子图4: 上下扫综合预估指标柱状图 + 汇总卡片
-        ax4 = fig.add_subplot(2, 2, 4)
-        x_pos = np.array([0.0, 1.0])
-        width = 0.32
-        before_vals = [pred.up.orig_rel_nl_pct, pred.down.orig_rel_nl_pct]
-        after_vals = [pred.up.pred_rel_nl_pct, pred.down.pred_rel_nl_pct]
-        bars1 = ax4.bar(x_pos - width / 2, before_vals, width, color="#F87171", label="校正前实测")
-        bars2 = ax4.bar(x_pos + width / 2, after_vals, width, color="#10B981", label=f"u_{pred.iteration} 预估")
-        ax4.set_xticks(x_pos)
-        ax4.set_xticklabels(["上扫 ROI", "下扫 ROI"])
-        ax4.set_ylabel("相对残余非线性度 NL (%)")
-        ax4.set_title("整周期上下扫非线性度预估对比")
-        y_top = max(max(before_vals), max(after_vals), 0.1) * 1.65
-        ax4.set_ylim(0.0, y_top)
-        for bar in bars1 + bars2:
-            h = bar.get_height()
-            ax4.text(bar.get_x() + bar.get_width() / 2, h + y_top * 0.02, f"{h:.2f}%", ha="center", va="bottom", fontsize=8.5)
-        ax4.legend(loc="upper right", fontsize=8)
-        ax4.grid(True, axis="y", alpha=0.35)
-
-        summary_txt = (
-            f"理论时宽极限 FWHM_bl ≈ {sp.fwhm_bl_hz:.1f} Hz\n"
-            f"上扫: 降幅 {pred.up.nl_reduction_pct:.1f}% | 峰增益 x{pred.up.peak_gain_x:.2f}\n"
-            f"下扫: 降幅 {pred.down.nl_reduction_pct:.1f}% | 峰增益 x{pred.down.peak_gain_x:.2f}\n"
-            f"注: 若激光器动态热滞后大于 {pred.tau_th_ms:g}ms，实际需再用 SNAPID 迭代修正"
-        )
-        ax4.text(
-            0.03,
-            0.96,
-            summary_txt,
-            transform=ax4.transAxes,
-            va="top",
-            fontsize=8.0,
-            bbox=dict(boxstyle="round,pad=0.3", facecolor="white", edgecolor="#059669", alpha=0.92),
-        )
-
-        mode_tag = "同步CH2实测映射" if pred.used_ch2 else "单通道离线估算映射"
-        noise_tag = "含实测底噪" if pred.include_noise else "无噪声理想"
-        fig.suptitle(
-            f"【矫正效果预估】波形 u_{pred.iteration} | {mode_tag} | 热滞后 τ_th={pred.tau_th_ms:g} ms | {noise_tag}"
-        )
-        fig.tight_layout(rect=(0, 0, 1, 0.95))
-        self.tab_pred.canvas.draw_idle()
-        self.tab_pred.toolbar.update()
-
-    # ------------------------------------------------------------------
     # 自定义路径保存数据与图片
     # ------------------------------------------------------------------
     def _default_save_dir(self) -> str:
@@ -2989,27 +2816,22 @@ class QCLAnalyzerApp:
             f_max = self._safe_float(self.var_f_max.get(), 150000.0)
             self._redraw_tab(key, f_max)
 
+        filter_png_name = f"{self.var_filter_mode.get()}.png"
         default_names = {
             "raw": "原始波形与频谱.png",
-            "lp": "低通滤波.png",
-            "hp": "高通滤波.png",
-            "bp": "带通滤波.png",
+            "filter": filter_png_name,
             "hilbert": "希尔伯特相位.png",
             "sep": "干涉分离.png",
             "wms2f": "路线二_2f色散解调.png",
             "nl": "非线性校正_PISNAPID.png",
-            "pred": "矫正效果预估.png",
         }
         tab_obj = {
             "raw": self.tab_raw,
-            "lp": self.tab_lp,
-            "hp": self.tab_hp,
-            "bp": self.tab_bp,
+            "filter": self.tab_filter,
             "hilbert": self.tab_hilbert,
             "sep": self.tab_sep,
             "wms2f": self.tab_wms2f,
             "nl": self.tab_nl,
-            "pred": self.tab_pred,
         }[key]
 
         save_path = filedialog.asksaveasfilename(
@@ -3028,6 +2850,15 @@ class QCLAnalyzerApp:
             self.log(f"✅ 图片已保存: {save_path}")
         except Exception as exc:
             messagebox.showerror("保存失败", f"图片保存失败：\n{exc}", parent=self.root)
+
+    def _save_active_filter_csv(self) -> None:
+        mode = self.var_filter_mode.get()
+        if mode == "高通滤波":
+            self._save_highpass_csv()
+        elif mode == "带通滤波":
+            self._save_bandpass_csv()
+        else:
+            self._save_lowpass_csv()
 
     def _save_lowpass_csv(self) -> None:
         if self.lp_result is None:
@@ -3180,7 +3011,7 @@ class QCLAnalyzerApp:
             messagebox.showerror("保存失败", f"保存希尔伯特相位 CSV 失败：\n{exc}", parent=self.root)
 
     # ------------------------------------------------------------------
-    # Tab 8: 版本更新说明、在线更新与历史溯源
+    # Tab 7: 说明（全场景使用指南 + 版本更新说明、在线更新与历史溯源）
     # ------------------------------------------------------------------
     def _build_changelog_tab(self) -> None:
         header_wrap = ttk.Frame(self.tab_changelog, padding=(10, 8, 10, 6))
@@ -3207,21 +3038,129 @@ class QCLAnalyzerApp:
 
         row2 = ttk.Frame(header_wrap)
         row2.pack(fill=tk.X)
-
         ttk.Label(row2, textvariable=self.var_update_status, foreground="#0369A1").pack(side=tk.LEFT)
-
-        ttk.Button(row2, text="导出更新说明 (.txt)", command=self._export_changelog_txt).pack(
-            side=tk.RIGHT, padx=(6, 0)
-        )
-        ttk.Button(row2, text="复制当前内容", command=self._copy_changelog_text).pack(
-            side=tk.RIGHT, padx=(6, 0)
-        )
-        ttk.Button(row2, text="查看全部版本", command=self._select_all_changelog).pack(side=tk.RIGHT)
 
         ttk.Separator(self.tab_changelog, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X, padx=8)
 
-        body_paned = ttk.PanedWindow(self.tab_changelog, orient=tk.HORIZONTAL)
-        body_paned.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        # 内部双子页签：① 使用说明与操作顺序指南（默认首屏） ② 版本更新历史与改动溯源
+        self.help_sub_notebook = ttk.Notebook(self.tab_changelog)
+        self.help_sub_notebook.pack(fill=tk.BOTH, expand=True, padx=8, pady=6)
+
+        guide_page = ttk.Frame(self.help_sub_notebook)
+        ver_page = ttk.Frame(self.help_sub_notebook)
+        self.help_sub_notebook.add(guide_page, text="  📖 使用说明与操作顺序指南  ")
+        self.help_sub_notebook.add(ver_page, text="  🕒 版本更新历史与溯源  ")
+
+        # ---------- 子页签 1：全场景软件使用说明 ----------
+        g_bar = ttk.Frame(guide_page, padding=(6, 6, 6, 4))
+        g_bar.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(
+            g_bar,
+            text="提示：点击左侧场景目录可单独聚焦某一条实验流程；点击【查看完整手册】可通览全部章节",
+            foreground="#4B5563",
+        ).pack(side=tk.LEFT)
+        ttk.Button(g_bar, text="导出使用说明 (.txt)", command=self._export_guide_txt).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(g_bar, text="复制当前说明", command=self._copy_guide_text).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(g_bar, text="查看完整手册", command=self._select_all_guide).pack(side=tk.RIGHT)
+
+        g_paned = ttk.PanedWindow(guide_page, orient=tk.HORIZONTAL)
+        g_paned.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        g_left = ttk.LabelFrame(g_paned, text="操作场景目录（点击快速切换）", padding=6, width=320)
+        g_left.pack_propagate(False)
+        g_paned.add(g_left, weight=0)
+
+        self.guide_tree = ttk.Treeview(
+            g_left,
+            style="Changelog.Treeview",
+            columns=("tag", "title"),
+            show="headings",
+            selectmode="browse",
+        )
+        self.guide_tree.heading("tag", text="分类")
+        self.guide_tree.heading("title", text="章节与实验场景")
+        self.guide_tree.column("tag", width=92, anchor=tk.CENTER, stretch=False)
+        self.guide_tree.column("title", width=200, anchor=tk.W, stretch=True)
+
+        g_tree_scroll = ttk.Scrollbar(g_left, orient=tk.VERTICAL, command=self.guide_tree.yview)
+        self.guide_tree.configure(yscrollcommand=g_tree_scroll.set)
+        g_tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.guide_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self._guide_by_id: dict[str, GuideSection] = {s.section_id: s for s in USER_GUIDE_SECTIONS}
+        self.guide_tree.insert(
+            "",
+            tk.END,
+            iid="__ALL_GUIDE__",
+            values=("完整手册", f"查看全部 {len(USER_GUIDE_SECTIONS)} 章使用说明与先后操作顺序"),
+        )
+        for sec in USER_GUIDE_SECTIONS:
+            self.guide_tree.insert(
+                "",
+                tk.END,
+                iid=sec.section_id,
+                values=(sec.short_tag, sec.title),
+            )
+        self.guide_tree.bind("<<TreeviewSelect>>", self._on_guide_select)
+
+        g_right = ttk.LabelFrame(g_paned, text="分步点击顺序、参数设置与注意事项", padding=6)
+        g_paned.add(g_right, weight=1)
+
+        self.guide_text = tk.Text(
+            g_right,
+            wrap=tk.WORD,
+            font=("Microsoft YaHei UI", 9),
+            bg="#FFFFFF",
+            fg="#111827",
+            relief=tk.FLAT,
+            padx=16,
+            pady=12,
+            spacing1=3,
+            spacing3=5,
+            state=tk.DISABLED,
+        )
+        g_txt_scroll = ttk.Scrollbar(g_right, orient=tk.VERTICAL, command=self.guide_text.yview)
+        self.guide_text.configure(yscrollcommand=g_txt_scroll.set)
+        g_txt_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.guide_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.guide_text.tag_configure("g_title", font=("Microsoft YaHei UI", 11, "bold"), foreground="#0369A1")
+        self.guide_text.tag_configure(
+            "g_when", font=("Microsoft YaHei UI", 9, "bold"), foreground="#92400E", lmargin1=8, lmargin2=8
+        )
+        self.guide_text.tag_configure(
+            "g_step", font=("Microsoft YaHei UI", 9), foreground="#111827", lmargin1=14, lmargin2=28
+        )
+        self.guide_text.tag_configure(
+            "g_tip", font=("Microsoft YaHei UI", 9, "bold"), foreground="#065F46", lmargin1=14, lmargin2=28
+        )
+        self.guide_text.tag_configure("g_sep", font=("Microsoft YaHei UI", 9), foreground="#D1D5DB")
+
+        self.guide_tree.selection_set("__ALL_GUIDE__")
+        self._render_guide(list(USER_GUIDE_SECTIONS))
+
+        # ---------- 子页签 2：版本更新历史与改动溯源 ----------
+        v_bar = ttk.Frame(ver_page, padding=(6, 6, 6, 4))
+        v_bar.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(
+            v_bar,
+            text="提示：点击左侧任意版本号查看单版详情，或导出完整历史更新记录",
+            foreground="#4B5563",
+        ).pack(side=tk.LEFT)
+        ttk.Button(v_bar, text="导出更新说明 (.txt)", command=self._export_changelog_txt).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(v_bar, text="复制当前内容", command=self._copy_changelog_text).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(v_bar, text="查看全部版本", command=self._select_all_changelog).pack(side=tk.RIGHT)
+
+        body_paned = ttk.PanedWindow(ver_page, orient=tk.HORIZONTAL)
+        body_paned.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         # 左侧版本索引树
         left_frame = ttk.LabelFrame(body_paned, text="版本索引（点击定位历史版本）", padding=6, width=350)
@@ -3302,6 +3241,64 @@ class QCLAnalyzerApp:
 
         self.changelog_tree.selection_set("__ALL__")
         self._render_changelog(list(CHANGELOG))
+
+    def _render_guide(self, sections: list[GuideSection]) -> None:
+        self.guide_text.configure(state=tk.NORMAL)
+        self.guide_text.delete("1.0", tk.END)
+        for idx, sec in enumerate(sections):
+            if idx > 0:
+                self.guide_text.insert(tk.END, "\n" + "─" * 78 + "\n\n", "g_sep")
+            self.guide_text.insert(tk.END, f"{sec.title}\n", "g_title")
+            self.guide_text.insert(tk.END, f"📌 适用时机：{sec.when_to_use}\n\n", "g_when")
+            for item in sec.steps:
+                self.guide_text.insert(tk.END, f"▸ {item}\n", "g_step")
+            for tip in sec.tips:
+                self.guide_text.insert(tk.END, f"\n💡 关键提示：{tip}\n", "g_tip")
+        self.guide_text.see("1.0")
+        self.guide_text.configure(state=tk.DISABLED)
+
+    def _on_guide_select(self, _event=None) -> None:
+        sel = self.guide_tree.selection()
+        if not sel:
+            return
+        iid = sel[0]
+        if iid == "__ALL_GUIDE__":
+            self._render_guide(list(USER_GUIDE_SECTIONS))
+        elif iid in self._guide_by_id:
+            self._render_guide([self._guide_by_id[iid]])
+
+    def _select_all_guide(self) -> None:
+        self.guide_tree.selection_set("__ALL_GUIDE__")
+        self.guide_tree.see("__ALL_GUIDE__")
+        self._render_guide(list(USER_GUIDE_SECTIONS))
+
+    def _copy_guide_text(self) -> None:
+        sel = self.guide_tree.selection()
+        if sel and sel[0] in self._guide_by_id:
+            text = format_guide_section_text(self._guide_by_id[sel[0]])
+        else:
+            text = format_full_guide_text()
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update_idletasks()
+        self.log("✅ 已复制当前使用说明内容到剪贴板。")
+
+    def _export_guide_txt(self) -> None:
+        save_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="导出软件全场景使用说明手册",
+            initialdir=self._default_save_dir(),
+            initialfile=f"QCL信号分析工具_使用说明手册_{APP_VERSION}.txt",
+            defaultextension=".txt",
+            filetypes=[("文本文件", "*.txt"), ("所有文件", "*.*")],
+        )
+        if not save_path:
+            return
+        try:
+            Path(save_path).write_text(format_full_guide_text(), encoding="utf-8")
+            self.log(f"✅ 使用说明手册已导出: {save_path}")
+        except Exception as exc:
+            messagebox.showerror("导出失败", f"导出使用说明失败：\n{exc}", parent=self.root)
 
     def _render_changelog(self, entries: list[VersionEntry]) -> None:
         self.changelog_text.configure(state=tk.NORMAL)

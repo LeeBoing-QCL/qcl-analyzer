@@ -1,14 +1,30 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v1.27",
+  "version": "v2.0",
   "updated_at": "2026-12-16",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v1.27.zip",
-  "sha256": "12cd3e0ebf3d7f8ec0f17fcd38c269621353862e351498ddf2e691bdb8ef9741",
-  "size_bytes": 132509,
+  "zip_path": "updates/qcl_tool_v2.0.zip",
+  "sha256": "3e290f1521aa5b89b532ae540e6fa8474d3eea8e7e344a299c37a64f5c4ffdcf",
+  "size_bytes": 139129,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v2.0",
+      "date": "2026-12-16",
+      "category": "里程碑大版本",
+      "title": "2.0 架构焕新：整合七大核心工作流页签（三合一【滤波处理】+【2f解调】）并内置全场景【使用说明】",
+      "highlights": [
+        "精简顶部导航栏为 7 个清晰选项卡：【原始波形与频谱】→【滤波处理】→【希尔伯特相位】→【干涉分离】→【2f解调】→【非线性矫正】→【说明】。",
+        "将原低通、高通、带通三个独立页签合并进【滤波处理】，通过顶部单选子功能一键切换（全面支持 `k/M` 频率简写），同时后台完整保留三路结果供【希尔伯特相位】随时选用（新增支持直接选【干涉分离结果】作为希尔伯特输入源）。",
+        "移除【矫正效果预估】页签，聚焦实测迭代闭环。",
+        "在【说明】页新增【📖 使用说明与操作流程指南】子页签，按实验场景详列“什么情况点哪个页签、先点哪一步后点哪一步、各参数怎么填”与常见避坑速查。"
+      ],
+      "modules": [
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v1.27",
       "date": "2026-12-16",
