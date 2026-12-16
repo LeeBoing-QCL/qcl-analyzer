@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v1.26"
-APP_UPDATED_AT = "2026-12-15"
+APP_VERSION = "v1.27"
+APP_UPDATED_AT = "2026-12-16"
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,19 @@ class VersionEntry:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v1.27",
+        date="2026-12-16",
+        category="核心新功能",
+        title="新增【路线二 2f 解调】页签：同步 CH2 换向 Hilbert 相位还原、实时调制深度标定与零气本底扣除",
+        highlights=(
+            "新增【路线二 2f 解调】选项卡（并在【干涉分离】页提供【送入 2f 解调 →】一键直达）：支持自动衔接【干涉分离】项 B 或一键标准四步分离项 B。",
+            "攻克无移频器（AOM）同差干涉仪在高频正弦波峰/波谷换向时的全波整流假 2f 难题：通过同步 CH2 正交载波锁相与动态热滞后角 ψ(t) 追踪，在真实光频换向点翻转相位增量符号（亦兼容无 CH2 单列 CSV 的条纹包络自同步换向兜底）。",
+            "四宫格同步展示：① 微观有向相位还原核验（对照普通单向 Hilbert 累加）；② 全周期 1f 实时调制深度 Δν_m(t) 与常压调制系数 m(t)；③ 2f 色散锁相曲线 X_2f / Y_2f；④ 2f—慢扫驱动电压光谱（上下扫重合度核验）。",
+            "内置零气本底测试与一键扣本底闭环：支持【设为零气本底】【保存/加载本底 CSV】【扣除零气本底】及【CH2 慢扫自动对齐】（自动消除两次示波器采样触发起始相位差）。",
+        ),
+        modules=("qcl_tool/signal_processing.py", "qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v1.26",
         date="2026-12-15",

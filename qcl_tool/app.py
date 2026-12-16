@@ -37,19 +37,26 @@ from qcl_tool.signal_processing import (
     HilbertROIView,
     HilbertResult,
     LoadedSignal,
+    WMS2fBaseline,
+    WMS2fResult,
     apply_buffered_bandpass,
     apply_buffered_filter,
     apply_zero_phase_butter,
     apply_zero_phase_notch,
+    auto_separate_term_b_default,
     clamp_segment_indices,
     compute_fft_single_sided,
     compute_hilbert_phase,
     compute_hilbert_roi_view,
     compute_instantaneous_freq,
     compute_raw_segment,
+    compute_wms_2f_dispersion,
     find_top_spectrum_peaks,
     load_csv_signal,
+    load_wms_2f_baseline_csv,
     save_single_column_csv,
+    save_wms_2f_csv,
+    subtract_wms_2f_baseline,
 )
 from qcl_tool.nonlinearity import (
     CorrectionPredictionResult,
@@ -199,6 +206,8 @@ class QCLAnalyzerApp:
         self.sep_result: Optional[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = None
         self.sep_phase_res: Optional[HilbertResult] = None
         self.sep_f_inst: Optional[np.ndarray] = None
+        self.wms2f_result: Optional[WMS2fResult] = None
+        self.wms2f_baseline: Optional[WMS2fBaseline] = None
         self.ch2_override: Optional[tuple[str, np.ndarray]] = None
         self.nl_analysis: Optional[CycleNonlinearityResult] = None
         self.snapid_state: Optional[SNAPIDState] = None
@@ -214,6 +223,7 @@ class QCLAnalyzerApp:
             "bp": True,
             "hilbert": True,
             "sep": True,
+            "wms2f": True,
             "nl": True,
             "pred": True,
             "changelog": False,
@@ -293,6 +303,17 @@ class QCLAnalyzerApp:
         self.var_sep_notch_bw = tk.StringVar(value="600")
         self.var_sep_smooth_ms = tk.StringVar(value="0.02")
         self.var_sep_status = tk.StringVar(value="当前处理链：未加载数据")
+
+        # 路线二：同步 CH2 换向 Hilbert 解缠 + 2f 色散锁相与零气本底测试参数
+        self.var_wms_src = tk.StringVar(value="干涉分离当前项B")
+        self.var_wms_mode = tk.StringVar(value="同步CH2换向解缠(无AOM)")
+        self.var_wms_fm = tk.StringVar(value="5k")
+        self.var_wms_bw = tk.StringVar(value="15")
+        self.var_wms_opd = tk.StringVar(value="15.0")
+        self.var_wms_gamma = tk.StringVar(value="1.5")
+        self.var_wms_sub_bg = tk.BooleanVar(value=False)
+        self.var_wms_align_ch2 = tk.BooleanVar(value=True)
+        self.var_wms_bg_status = tk.StringVar(value="零气本底：未设置")
 
         # 非线性校正 (ILC / PI-SNAPID) 参数
         self.var_nl_ch2_status = tk.StringVar(value="未选CH2 (单通道估算)")
@@ -446,6 +467,7 @@ class QCLAnalyzerApp:
         self.tab_bp = PlotTabFrame(self.notebook)
         self.tab_hilbert = PlotTabFrame(self.notebook, figsize=(10.5, 8.2))
         self.tab_sep = PlotTabFrame(self.notebook, figsize=(10.5, 8.2))
+        self.tab_wms2f = PlotTabFrame(self.notebook, figsize=(10.5, 8.0))
         self.tab_nl = PlotTabFrame(self.notebook, figsize=(10.5, 7.6))
         self.tab_pred = PlotTabFrame(self.notebook, figsize=(10.5, 7.6))
         self.tab_changelog = ttk.Frame(self.notebook)
@@ -456,6 +478,7 @@ class QCLAnalyzerApp:
         self.notebook.add(self.tab_bp, text="  带通滤波  ")
         self.notebook.add(self.tab_hilbert, text="  希尔伯特相位  ")
         self.notebook.add(self.tab_sep, text="  干涉分离  ")
+        self.notebook.add(self.tab_wms2f, text="  路线二 2f 解调  ")
         self.notebook.add(self.tab_nl, text="  非线性校正  ")
         self.notebook.add(self.tab_pred, text="  矫正效果预估  ")
         self.notebook.add(self.tab_changelog, text="  版本更新说明  ")
@@ -660,6 +683,12 @@ class QCLAnalyzerApp:
         ttk.Label(s_r2, text="平滑(ms):").pack(side=tk.LEFT)
         ttk.Entry(s_r2, textvariable=self.var_sep_smooth_ms, width=6).pack(side=tk.LEFT, padx=(3, 4))
         ttk.Button(s_r2, text="提取相位/拍频", command=self.sep_extract_phase).pack(side=tk.LEFT)
+        ttk.Button(
+            s_r2,
+            text="送入 2f 解调 →",
+            style="Accent.TButton",
+            command=self.sep_send_to_wms2f,
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
         ttk.Button(s_r2, text="保存分离图片 (.png)", command=lambda: self._save_tab_png("sep")).pack(
             side=tk.RIGHT, padx=(6, 0)
@@ -669,6 +698,77 @@ class QCLAnalyzerApp:
         s_r3 = ttk.Frame(b_sep)
         s_r3.pack(fill=tk.X)
         ttk.Label(s_r3, textvariable=self.var_sep_status, foreground="#1D4ED8").pack(side=tk.LEFT)
+
+        # ---- Tab 5.6: 路线二 2f 解调（同步 CH2 换向 Hilbert 解缠 + 零气本底测试/扣本底） ----
+        b_wms = self.tab_wms2f.ctrl_bar
+        w_r1 = ttk.Frame(b_wms)
+        w_r1.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(w_r1, text="输入项B:").pack(side=tk.LEFT)
+        ttk.Combobox(
+            w_r1,
+            textvariable=self.var_wms_src,
+            values=("干涉分离当前项B", "自动四步分离项B", "当前原始信号(已分离CSV)"),
+            state="readonly",
+            width=19,
+        ).pack(side=tk.LEFT, padx=(3, 8))
+
+        ttk.Label(w_r1, text="解缠:").pack(side=tk.LEFT)
+        ttk.Combobox(
+            w_r1,
+            textvariable=self.var_wms_mode,
+            values=("同步CH2换向解缠(无AOM)", "常规单向Hilbert(有AOM对照)"),
+            state="readonly",
+            width=21,
+        ).pack(side=tk.LEFT, padx=(3, 8))
+
+        for lbl, var, w in [
+            ("f_m:", self.var_wms_fm, 6),
+            ("锁相BW(Hz):", self.var_wms_bw, 5),
+            ("ΔL(m):", self.var_wms_opd, 5),
+            ("γ(GHz):", self.var_wms_gamma, 5),
+        ]:
+            ttk.Label(w_r1, text=lbl).pack(side=tk.LEFT)
+            ent_w = ttk.Entry(w_r1, textvariable=var, width=w)
+            ent_w.pack(side=tk.LEFT, padx=(2, 6))
+            ent_w.bind("<Return>", lambda _e: self.run_wms2f_demod())
+
+        ttk.Button(w_r1, text="选择同步CH2...", command=self._select_nl_ch2).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(w_r1, textvariable=self.var_nl_ch2_status, foreground="#0369A1").pack(side=tk.LEFT)
+        ttk.Button(w_r1, text="重置视图", command=self.tab_wms2f.reset_view).pack(side=tk.RIGHT)
+
+        w_r2 = ttk.Frame(b_wms)
+        w_r2.pack(fill=tk.X)
+        ttk.Button(
+            w_r2,
+            text="1. 执行相位与 2f 解调",
+            style="Accent.TButton",
+            command=self.run_wms2f_demod,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(w_r2, text="2. 设为零气本底", command=self.wms2f_set_current_as_baseline).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        ttk.Button(w_r2, text="加载本底CSV...", command=self.wms2f_load_baseline_csv).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        ttk.Button(w_r2, text="清除本底", command=self.wms2f_clear_baseline).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Checkbutton(
+            w_r2,
+            text="扣除零气本底",
+            variable=self.var_wms_sub_bg,
+            command=self._draw_wms2f,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Checkbutton(
+            w_r2,
+            text="CH2慢扫自动对齐",
+            variable=self.var_wms_align_ch2,
+            command=self._draw_wms2f,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(w_r2, textvariable=self.var_wms_bg_status, foreground="#059669").pack(side=tk.LEFT)
+
+        ttk.Button(w_r2, text="保存 2f 图片 (.png)", command=lambda: self._save_tab_png("wms2f")).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(w_r2, text="保存 2f 数据 (.csv)", command=self._save_wms2f_csv).pack(side=tk.RIGHT)
 
         # ---- Tab 5: 非线性校正 ----
         b5 = self.tab_nl.ctrl_bar
@@ -878,6 +978,7 @@ class QCLAnalyzerApp:
         # 同步检查 CH2（若同一 CSV 含 CH2 则自动使用；否则若外部 CH2 点数不匹配则清空）
         self.nl_analysis = None
         self.nl_prediction = None
+        self.wms2f_result = None
         self.sep_ops = []
         if sig.ch2_data is not None:
             self.ch2_override = None
@@ -1009,6 +1110,7 @@ class QCLAnalyzerApp:
         self._compute_bandpass(fs, start_idx, actual_n, buf_time, silent_error=True)
         self._compute_hilbert(silent_error=True)
         self._reset_sep_pipeline(redraw=False, keep_ops=True)
+        self.wms2f_result = None
 
         self._dirty_tabs = {
             "raw": True,
@@ -1017,6 +1119,7 @@ class QCLAnalyzerApp:
             "bp": True,
             "hilbert": True,
             "sep": True,
+            "wms2f": True,
             "nl": True,
             "pred": True,
             "changelog": False,
@@ -1232,7 +1335,7 @@ class QCLAnalyzerApp:
     # ------------------------------------------------------------------
     def _current_tab_key(self) -> str:
         idx = self.notebook.index(self.notebook.select())
-        return ("raw", "lp", "hp", "bp", "hilbert", "sep", "nl", "pred", "changelog")[idx]
+        return ("raw", "lp", "hp", "bp", "hilbert", "sep", "wms2f", "nl", "pred", "changelog")[idx]
 
     def _on_tab_changed(self, _event) -> None:
         key = self._current_tab_key()
@@ -1256,6 +1359,8 @@ class QCLAnalyzerApp:
             self._draw_hilbert()
         elif key == "sep":
             self._draw_sep(f_max)
+        elif key == "wms2f":
+            self._draw_wms2f()
         elif key == "nl":
             self._draw_nl()
         elif key == "pred":
@@ -1644,9 +1749,15 @@ class QCLAnalyzerApp:
             )
             return
         name = Path(filepath).name
-        self.ch2_override = (name, sig2.data)
+        ch2_arr = sig2.ch2_data if sig2.ch2_data is not None else sig2.data
+        self.ch2_override = (name, ch2_arr)
         self.var_nl_ch2_status.set(f"外部CH2: {name}")
         self.log(f"已加载同步 CH2 驱动波形: {name} ({sig2.n_total:,} 点)")
+        if self.loaded.fs_detected is None and sig2.fs_detected is not None and sig2.fs_detected > 0:
+            fs_str = str(int(round(sig2.fs_detected))) if float(sig2.fs_detected).is_integer() else f"{sig2.fs_detected:g}"
+            self.var_fs.set(fs_str)
+            self.log(f"已根据外部同步 CH2 表头自动同步采样率 fs = {sig2.fs_detected:,.0f} Sa/s")
+            self.apply_global_params()
 
     def _parse_dg900_params(self) -> tuple[int, float]:
         n_dots = int(float(self.var_nl_narb.get().strip()))
@@ -2250,6 +2361,354 @@ class QCLAnalyzerApp:
         self.tab_sep.canvas.draw_idle()
         self.tab_sep.toolbar.update()
 
+    # ------------------------------------------------------------------
+    # 路线二：同步 CH2 换向 Hilbert 解缠 + 2f 色散锁相与零气本底测试
+    # ------------------------------------------------------------------
+    def sep_send_to_wms2f(self) -> None:
+        if self.loaded is None:
+            messagebox.showinfo("提示", "请先加载数据文件。", parent=self.root)
+            return
+        self.var_wms_src.set("干涉分离当前项B")
+        self.notebook.select(self.tab_wms2f)
+        self.run_wms2f_demod()
+
+    def _get_active_ch2_segment(self, start_idx_1based: int, actual_n: int) -> Optional[np.ndarray]:
+        ch2_full = self._get_active_ch2()
+        if ch2_full is None or self.loaded is None:
+            return None
+        s_0, e_0, n_seg, _ = clamp_segment_indices(len(ch2_full), start_idx_1based, actual_n)
+        if n_seg != actual_n:
+            return None
+        return np.ascontiguousarray(ch2_full[s_0:e_0], dtype=np.float64)
+
+    def run_wms2f_demod(self) -> bool:
+        if self.loaded is None or self.raw_data is None:
+            messagebox.showinfo("提示", "请先加载干涉信号数据文件。", parent=self.root)
+            return False
+        try:
+            fs, start_idx, _, _, _ = self._parse_global_params()
+            f_m = self._parse_freq_hz(self.var_wms_fm.get())
+            bw_lock = self._parse_freq_hz(self.var_wms_bw.get())
+            opd_m = float(self.var_wms_opd.get().strip())
+            gamma_ghz = float(self.var_wms_gamma.get().strip())
+            directional = "换向解缠" in self.var_wms_mode.get()
+
+            _, seg_raw, _, _, actual_n = self.raw_data
+            src_choice = self.var_wms_src.get()
+
+            if src_choice == "干涉分离当前项B":
+                if self.sep_result is not None and len(self.sep_ops) > 0 and len(self.sep_result[1]) == actual_n:
+                    sig_b = self.sep_result[1]
+                    src_label = " → ".join(self.sep_history)
+                else:
+                    # 判断当前文件是否已经是导出的纯项B（无直流偏置且无显著低频大斜坡）
+                    if abs(float(np.mean(seg_raw))) < 0.01 and float(np.std(seg_raw)) < 0.20:
+                        sig_b = seg_raw
+                        src_label = "已分离项B输入"
+                    else:
+                        sig_b, chain_auto = auto_separate_term_b_default(seg_raw, fs=fs, f_m=f_m)
+                        src_label = f"自动四步({chain_auto})"
+                        self.log(f"【路线二 2f】检测到【干涉分离】尚未执行滤波，已自动剥离项 A：{chain_auto}")
+            elif src_choice == "自动四步分离项B":
+                sig_b, chain_auto = auto_separate_term_b_default(seg_raw, fs=fs, f_m=f_m)
+                src_label = f"自动四步({chain_auto})"
+            else:
+                sig_b = seg_raw
+                src_label = "原始输入(按已分离项B处理)"
+
+            ch2_seg = self._get_active_ch2_segment(start_idx, len(sig_b))
+            res = compute_wms_2f_dispersion(
+                sig_b=sig_b,
+                fs=fs,
+                f_m=f_m,
+                bw_lock_hz=bw_lock,
+                opd_m=opd_m,
+                gamma_ghz=gamma_ghz,
+                ch2_seg=ch2_seg,
+                directional_unwrap=directional,
+                source_label=src_label,
+            )
+        except Exception as exc:
+            messagebox.showerror("路线二 2f 解调失败", str(exc), parent=self.root)
+            return False
+
+        self.wms2f_result = res
+        self._dirty_tabs["wms2f"] = False
+        if res.warning_msg:
+            self.log(f"[路线二提示] {res.warning_msg}")
+
+        psi_info = (
+            f"热滞后 ψ={res.psi_deg_mean:.2f}° ({res.psi_us_mean:.2f} μs)"
+            if res.used_ch2 and res.directional_unwrap
+            else res.mode_label
+        )
+        self.log(
+            f"【路线二 2f 解调】{psi_info} | β均值={np.mean(res.beta_1f):.1f} rad -> "
+            f"Δν_m={np.mean(res.dnu_m_mhz):.1f} MHz (m={np.mean(res.m_index):.3f}) | "
+            f"X2f范围=[{np.min(res.x2f):.3f}, {np.max(res.x2f):.3f}] rad, "
+            f"Y2f均值={np.mean(res.y2f):.3f} rad"
+        )
+        self._draw_wms2f()
+        return True
+
+    def wms2f_set_current_as_baseline(self) -> None:
+        if self.wms2f_result is None:
+            if not self.run_wms2f_demod():
+                return
+        if self.wms2f_result is None:
+            return
+        res = self.wms2f_result
+        src_name = Path(self.loaded.filepath).name if self.loaded is not None else "当前数据"
+        self.wms2f_baseline = WMS2fBaseline(
+            name=src_name,
+            f_m=res.f_m,
+            t_dec=res.t_dec.copy(),
+            x2f=res.x2f.copy(),
+            y2f=res.y2f.copy(),
+            v_slow_dec=res.v_slow_dec.copy() if res.v_slow_dec is not None else None,
+        )
+        self.var_wms_sub_bg.set(True)
+        self.var_wms_bg_status.set(f"零气本底：{src_name}")
+        self.log(
+            f"✅ 已将【{src_name}】的 2f 解调曲线设为零气本底（共 {len(res.t_dec):,} 点），"
+            "并自动开启【扣除零气本底】。加载后续通气文件后可直接扣本底提取纯气体色散峰！"
+        )
+        self._draw_wms2f()
+
+    def wms2f_load_baseline_csv(self) -> None:
+        filepath = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择已保存的零气 2f 本底 CSV 文件",
+            initialdir=self._default_save_dir(),
+            filetypes=[("2f 本底 CSV (*.csv)", "*.csv"), ("所有文件", "*.*")],
+        )
+        if not filepath:
+            return
+        try:
+            fm_cur = self._parse_freq_hz(self.var_wms_fm.get())
+            bg = load_wms_2f_baseline_csv(filepath, default_fm=fm_cur)
+        except Exception as exc:
+            messagebox.showerror("加载本底失败", str(exc), parent=self.root)
+            return
+        self.wms2f_baseline = bg
+        self.var_wms_sub_bg.set(True)
+        self.var_wms_bg_status.set(f"零气本底：{bg.name}")
+        self.log(f"✅ 已从文件加载零气 2f 本底：{bg.name}（{len(bg.t_dec):,} 点），已开启【扣除零气本底】。")
+        self._draw_wms2f()
+
+    def wms2f_clear_baseline(self) -> None:
+        self.wms2f_baseline = None
+        self.var_wms_sub_bg.set(False)
+        self.var_wms_bg_status.set("零气本底：未设置")
+        self.log("已清除零气 2f 本底。")
+        self._draw_wms2f()
+
+    def _draw_wms2f(self) -> None:
+        fig = self.tab_wms2f.figure
+        fig.clear()
+        if self.wms2f_result is None:
+            ax = fig.add_subplot(1, 1, 1)
+            ax.text(
+                0.5,
+                0.5,
+                "点击上方【1. 执行相位与 2f 解调】（或在【干涉分离】页点击【送入 2f 解调 →】）\n"
+                "即可执行同步 CH2 换向有向 Hilbert 解缠、实时标定 Δν_m(t) / m(t)，并提取 2f 色散基线与扣本底光谱",
+                ha="center",
+                va="center",
+                fontsize=10.5,
+                color="#374151",
+            )
+            ax.axis("off")
+            self.tab_wms2f.canvas.draw_idle()
+            return
+
+        res = self.wms2f_result
+        use_bg = bool(self.var_wms_sub_bg.get()) and self.wms2f_baseline is not None
+        dx2f = dy2f = dr2f = None
+        align_note = ""
+        if use_bg and self.wms2f_baseline is not None:
+            dx2f, dy2f, dr2f, _, align_note = subtract_wms_2f_baseline(
+                res,
+                self.wms2f_baseline,
+                align_by_ch2=bool(self.var_wms_align_ch2.get()),
+            )
+
+        # ---- 子图 1 (左上): 微观有向相位还原 vs 普通 Hilbert 折返累加对照 ----
+        ax1 = fig.add_subplot(2, 2, 1)
+        ax1.plot(
+            res.t_zoom_us,
+            res.phi_dir_zoom,
+            color="#0284C7",
+            linewidth=1.3,
+            label="有向还原相位 Δφ_AC (rad)",
+        )
+        ax1.axhline(0.0, color="#9CA3AF", linestyle=":", linewidth=0.8)
+        if len(res.phi_dir_zoom) > 0:
+            p1_lo = float(np.min(res.phi_dir_zoom))
+            p1_hi = float(np.max(res.phi_dir_zoom))
+            p1_sp = max(p1_hi - p1_lo, 1e-3)
+            ax1.set_ylim(p1_lo - 0.18 * p1_sp, p1_hi + 0.28 * p1_sp)
+        ax1.set_title("① 微观有向干涉相位核验 (中心 3 周期)")
+        ax1.set_xlabel("局部时间 (μs)")
+        ax1.set_ylabel("有向相位 Δφ_AC (rad)", color="#0284C7")
+        ax1.grid(True, alpha=0.35)
+
+        ax1_r = ax1.twinx()
+        ax1_r.plot(
+            res.t_zoom_us,
+            res.phi_rect_zoom,
+            color="#6B7280",
+            linestyle="--",
+            linewidth=1.0,
+            alpha=0.75,
+            label="未翻转单向Hilbert累加",
+        )
+        if len(res.phi_rect_zoom) > 0:
+            r1_lo = float(np.min(res.phi_rect_zoom))
+            r1_hi = float(np.max(res.phi_rect_zoom))
+            r1_sp = max(r1_hi - r1_lo, 1e-3)
+            ax1_r.set_ylim(r1_lo - 0.12 * r1_sp, r1_hi + 0.22 * r1_sp)
+        ax1_r.set_ylabel("单向累加相位 (rad)", color="#6B7280")
+        l1, lb1 = ax1.get_legend_handles_labels()
+        l2, lb2 = ax1_r.get_legend_handles_labels()
+        ax1.legend(l1 + l2, lb1 + lb2, loc="upper left", fontsize=7.8, framealpha=0.92)
+        if res.used_ch2 and res.directional_unwrap:
+            ax1.text(
+                0.97,
+                0.05,
+                f"实测热滞后 ψ = {res.psi_deg_mean:.2f}° ({res.psi_us_mean:.2f} μs)",
+                transform=ax1.transAxes,
+                ha="right",
+                va="bottom",
+                fontsize=8.0,
+                bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#0284C7", alpha=0.92),
+            )
+
+        # ---- 子图 2 (右上): 全周期 1f 实时调制深度 Δν_m(t) 与常压调制系数 m(t) ----
+        ax2 = fig.add_subplot(2, 2, 2)
+        ax2.plot(res.t_dec, res.dnu_m_mhz, color="#7C3AED", linewidth=1.3, label="调制深度 Δν_m (MHz)")
+        ax2.set_title(
+            f"② 实时 1f 调制深度 (均值={np.mean(res.dnu_m_mhz):.1f} MHz, m={np.mean(res.m_index):.3f})"
+        )
+        ax2.set_xlabel("Time (s)")
+        ax2.set_ylabel("Δν_m (MHz)", color="#7C3AED")
+        ax2.grid(True, alpha=0.35)
+
+        ax2_r = ax2.twinx()
+        y_lo, y_hi = ax2.get_ylim()
+        scale_m = 1.0 / (1000.0 * res.gamma_ghz)
+        ax2_r.set_ylim(y_lo * scale_m, y_hi * scale_m)
+        ax2_r.set_ylabel(f"调制系数 m (γ={res.gamma_ghz:g} GHz)", color="#0D9488")
+
+        # ---- 子图 3 (左下): 2f 色散锁相曲线（时域） ----
+        ax3 = fig.add_subplot(2, 2, 3)
+        n_d = len(res.t_dec)
+        roi_sl = slice(max(0, int(0.08 * n_d)), max(1, int(0.92 * n_d)))
+        if use_bg and dx2f is not None and dy2f is not None:
+            ax3.plot(res.t_dec, res.x2f, color="#9CA3AF", linestyle="--", linewidth=0.9, alpha=0.50, label="扣本底前原始 X_2f")
+            ax3.plot(res.t_dec, dx2f, color="#DC2626", linewidth=1.35, label="扣本底净信号 ΔX_2f")
+            ax3.plot(res.t_dec, dy2f, color="#059669", linewidth=1.05, alpha=0.85, label="扣本底正交项 ΔY_2f")
+            ax3.axhline(0.0, color="#374151", linestyle=":", linewidth=0.9)
+            ax3.set_title("③ 扣零气本底后净 2f 色散信号 ΔX_2f(t)")
+            pp_val = float(np.ptp(dx2f[roi_sl]))
+            rms_mrad = float(np.std(dx2f[roi_sl]) * 1e3)
+            mean_mrad = float(np.mean(dx2f[roi_sl]) * 1e3)
+            stat_txt = (
+                f"本底: {self.wms2f_baseline.name}\n"
+                f"{align_note}\n"
+                f"均值={mean_mrad:+.2f} mrad | RMS={rms_mrad:.2f} mrad | Vpp={pp_val:.4f} rad"
+            )
+            y_active = dx2f
+            y_all_3 = np.concatenate([dx2f, dy2f])
+        else:
+            ax3.plot(res.t_dec, res.x2f, color="#DC2626", linewidth=1.3, label="同相 2f 相位 X_2f (rad)")
+            ax3.plot(res.t_dec, res.y2f, color="#059669", linewidth=1.05, alpha=0.85, label="正交 2f 相位 Y_2f (rad)")
+            ax3.plot(res.t_dec, res.r2f, color="#6B7280", linestyle=":", linewidth=1.0, alpha=0.8, label="模值 R_2f")
+            ax3.axhline(0.0, color="#374151", linestyle=":", linewidth=0.9)
+            ax3.set_title("③ 2f (2f_m) 色散锁相曲线（未扣本底：含QCL二阶调谐缓变基线）")
+            # 在单调慢扫区间（或 >5 Hz 高通频段）评估扣除缓变基线后的真实随机相位底噪
+            fs_d_est = 1.0 / float(res.t_dec[1] - res.t_dec[0]) if n_d > 1 else 100.0
+            fc_hf = min(max(4.0, 0.25 * res.bw_lock_hz), 0.4 * fs_d_est)
+            if n_d >= 32 and 0 < fc_hf < 0.45 * fs_d_est:
+                hf_sig = apply_zero_phase_butter(res.x2f - np.mean(res.x2f), fc_hf, 3, fs_d_est, "high")
+                hf_rms = float(np.std(hf_sig[roi_sl]) * 1e3)
+            else:
+                hf_rms = 0.0
+            stat_txt = (
+                f"X_2f 范围: [{np.min(res.x2f[roi_sl]):+.3f}, {np.max(res.x2f[roi_sl]):+.3f}] rad\n"
+                f"Y_2f 均值: {np.mean(res.y2f[roi_sl]):+.3f} rad\n"
+                f"高频随机底噪 RMS ≈ {hf_rms:.1f} mrad"
+            )
+            y_active = res.x2f
+            y_all_3 = np.concatenate([res.x2f, res.y2f, res.r2f])
+
+        if len(y_all_3) > 0:
+            y3_lo = float(np.min(y_all_3))
+            y3_hi = float(np.max(y_all_3))
+            y3_sp = max(y3_hi - y3_lo, 0.05)
+            ax3.set_ylim(y3_lo - 0.10 * y3_sp, y3_hi + 0.34 * y3_sp)
+
+        ax3.set_xlabel("Time (s)")
+        ax3.set_ylabel("2f Phase (rad)")
+        ax3.legend(loc="upper left", fontsize=7.8, framealpha=0.92)
+        ax3.text(
+            0.98,
+            0.97,
+            stat_txt,
+            transform=ax3.transAxes,
+            ha="right",
+            va="top",
+            fontsize=7.8,
+            bbox=dict(boxstyle="round,pad=0.28", facecolor="white", edgecolor="#DC2626", alpha=0.92),
+        )
+        ax3.grid(True, alpha=0.35)
+
+        # ---- 子图 4 (右下): 2f 色散信号 — 慢扫驱动电压光谱（上扫 vs 下扫重合度） ----
+        ax4 = fig.add_subplot(2, 2, 4)
+        if res.v_slow_dec is not None and len(res.v_slow_dec) == n_d and np.ptp(res.v_slow_dec) > 1e-3:
+            v_s = res.v_slow_dec
+            i_min = int(np.argmin(v_s))
+            i_max = int(np.argmax(v_s))
+            lbl_prefix = "ΔX_2f" if use_bg else "X_2f"
+            if i_min < i_max:
+                up_idx = np.arange(i_min, i_max + 1)
+                dn_v = np.concatenate([v_s[i_max:n_d], [np.nan], v_s[0 : i_min + 1]])
+                dn_y = np.concatenate([y_active[i_max:n_d], [np.nan], y_active[0 : i_min + 1]])
+                ax4.plot(v_s[up_idx], y_active[up_idx], color="#DC2626", linewidth=1.3, alpha=0.9, label=f"上扫 {lbl_prefix}(V)")
+                ax4.plot(dn_v, dn_y, color="#0284C7", linewidth=1.2, alpha=0.85, linestyle="--", label=f"下扫 {lbl_prefix}(V)")
+            else:
+                dn_idx = np.arange(i_max, i_min + 1)
+                up_v = np.concatenate([v_s[i_min:n_d], [np.nan], v_s[0 : i_max + 1]])
+                up_y = np.concatenate([y_active[i_min:n_d], [np.nan], y_active[0 : i_max + 1]])
+                ax4.plot(up_v, up_y, color="#DC2626", linewidth=1.3, alpha=0.9, label=f"上扫 {lbl_prefix}(V)")
+                ax4.plot(v_s[dn_idx], y_active[dn_idx], color="#0284C7", linewidth=1.2, alpha=0.85, linestyle="--", label=f"下扫 {lbl_prefix}(V)")
+            ax4.axhline(0.0, color="#6B7280", linestyle=":", linewidth=0.9)
+            ax4.set_title("④ 2f 色散 — 驱动电压光谱（上下扫重合度核验）")
+            ax4.set_xlabel("CH2 慢扫驱动电压 V_slow (V)")
+            ax4.set_ylabel(f"{lbl_prefix} (rad)")
+            ax4.legend(loc="upper left", fontsize=8.0, framealpha=0.92)
+            ax4.grid(True, alpha=0.35)
+        else:
+            # 无 CH2 时绘制 2f 包络低频频谱分布
+            fs_d = 1.0 / float(res.t_dec[1] - res.t_dec[0]) if n_d > 1 else 1.0
+            fd, pd_1 = compute_fft_single_sided(y_active, fs_d)
+            ax4.plot(fd, pd_1, color="#0284C7", linewidth=1.1)
+            ax4.set_xlim(0.0, min(3.0 * res.bw_lock_hz, 0.5 * fs_d))
+            ax4.set_title("④ 2f 解调包络低频频谱（关联 CH2 后可显示 2f-电压光谱）")
+            ax4.set_xlabel("Frequency (Hz)")
+            ax4.set_ylabel("Amplitude (rad)")
+            ax4.grid(True, alpha=0.35)
+
+        bg_tag = f" | 已扣本底({self.wms2f_baseline.name})" if use_bg and self.wms2f_baseline else " | 未扣本底"
+        fig.suptitle(
+            f"【路线二 2f 色散解调】{res.mode_label} | f_m={self._fmt_freq_short(res.f_m)} | "
+            f"BW={res.bw_lock_hz:g}Hz | ΔL={res.opd_m:g}m{bg_tag}",
+            fontsize=10.5,
+        )
+        fig.tight_layout(rect=(0, 0, 1, 0.94))
+        self.tab_wms2f.canvas.draw_idle()
+        self.tab_wms2f.toolbar.update()
+
     def _draw_nl(self) -> None:
         fig = self.tab_nl.figure
         fig.clear()
@@ -2537,6 +2996,7 @@ class QCLAnalyzerApp:
             "bp": "带通滤波.png",
             "hilbert": "希尔伯特相位.png",
             "sep": "干涉分离.png",
+            "wms2f": "路线二_2f色散解调.png",
             "nl": "非线性校正_PISNAPID.png",
             "pred": "矫正效果预估.png",
         }
@@ -2547,6 +3007,7 @@ class QCLAnalyzerApp:
             "bp": self.tab_bp,
             "hilbert": self.tab_hilbert,
             "sep": self.tab_sep,
+            "wms2f": self.tab_wms2f,
             "nl": self.tab_nl,
             "pred": self.tab_pred,
         }[key]
@@ -2648,6 +3109,36 @@ class QCLAnalyzerApp:
             self.log(f"✅ 干涉分离数据已保存: {out}（{len(sig):,} 点，处理链: {' → '.join(self.sep_history)}）")
         except Exception as exc:
             messagebox.showerror("保存失败", f"保存干涉分离 CSV 失败：\n{exc}", parent=self.root)
+
+    def _save_wms2f_csv(self) -> None:
+        if self.wms2f_result is None:
+            messagebox.showinfo("提示", "请先执行【1. 执行相位与 2f 解调】。", parent=self.root)
+            return
+        res = self.wms2f_result
+        use_bg = bool(self.var_wms_sub_bg.get()) and self.wms2f_baseline is not None
+        dx2f = dy2f = None
+        if use_bg and self.wms2f_baseline is not None:
+            dx2f, dy2f, _, _, _ = subtract_wms_2f_baseline(
+                res,
+                self.wms2f_baseline,
+                align_by_ch2=bool(self.var_wms_align_ch2.get()),
+            )
+        default_file = "wms_2f_net.csv" if use_bg else "wms_2f_baseline.csv"
+        save_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="保存路线二 2f 解调 / 零气本底 CSV（后续可作为零气本底直接加载）",
+            initialdir=self._default_save_dir(),
+            initialfile=default_file,
+            defaultextension=".csv",
+            filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")],
+        )
+        if not save_path:
+            return
+        try:
+            out = save_wms_2f_csv(save_path, res, dx2f=dx2f, dy2f=dy2f)
+            self.log(f"✅ 路线二 2f 数据已保存: {out}（{len(res.t_dec):,} 点，可直接作为零气本底加载）")
+        except Exception as exc:
+            messagebox.showerror("保存失败", f"保存 2f 数据 CSV 失败：\n{exc}", parent=self.root)
 
     def _save_hilbert_csv(self) -> None:
         if self.hilbert_result is None:

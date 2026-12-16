@@ -928,3 +928,441 @@ def save_single_column_csv(filepath: str, arr: np.ndarray) -> Path:
         out_path, index=False, header=False
     )
     return out_path
+
+
+# ----------------------------------------------------------------------
+# 路线二：同步 CH2 动态换向有向 Hilbert 相位还原与 2f 色散锁相解调
+# ----------------------------------------------------------------------
+@dataclass
+class WMS2fResult:
+    """路线二有向干涉相位解缠、实时 1f 调制深度与 2f 色散锁相解调结果。"""
+
+    source_label: str
+    mode_label: str
+    used_ch2: bool
+    directional_unwrap: bool
+    fs: float
+    f_m: float
+    bw_lock_hz: float
+    opd_m: float
+    fsr_mhz: float
+    gamma_ghz: float
+    psi_deg_mean: float
+    psi_us_mean: float
+    psi_deg_min: float
+    psi_deg_max: float
+    t_dec: np.ndarray
+    v_slow_dec: Optional[np.ndarray]
+    beta_1f: np.ndarray
+    dnu_m_mhz: np.ndarray
+    m_index: np.ndarray
+    x2f: np.ndarray
+    y2f: np.ndarray
+    r2f: np.ndarray
+    t_zoom_us: np.ndarray
+    phi_dir_zoom: np.ndarray
+    phi_rect_zoom: np.ndarray
+    sgn_zoom: np.ndarray
+    warning_msg: str = ""
+
+
+@dataclass
+class WMS2fBaseline:
+    """零气 2f 色散相位本底数据（用于同参数有气测量扣除激光器固有二阶调谐本底）。"""
+
+    name: str
+    f_m: float
+    t_dec: np.ndarray
+    x2f: np.ndarray
+    y2f: np.ndarray
+    v_slow_dec: Optional[np.ndarray] = None
+
+
+def _reflect_lowpass_1d(arr: np.ndarray, fc_hz: float, fs_hz: float, order: int = 4) -> np.ndarray:
+    """带偶对称镜像长缓冲的零相位巴特沃斯低通滤波，彻底消除直流/缓变相量在首尾端点的瞬态失真。"""
+    x = np.ascontiguousarray(arr, dtype=np.float64)
+    n = len(x)
+    if n < 8 or fs_hz <= 0:
+        return x.copy()
+    fc_eff = float(np.clip(fc_hz, 1e-4, 0.45 * fs_hz))
+    sos = design_butter_sos(order=int(order), fc=fc_eff, fs=float(fs_hz), btype="low")
+    pad = min(n - 1, max(24, int(round(1.6 * fs_hz / max(fc_eff, 0.25)))))
+    x_ext = np.pad(x, (pad, pad), mode="reflect")
+    y_ext = sosfiltfilt_zero_phase(sos, x_ext)
+    return np.ascontiguousarray(y_ext[pad:-pad], dtype=np.float64)
+
+
+def auto_separate_term_b_default(
+    sig_raw: np.ndarray,
+    fs: float,
+    f_m: float,
+    hp_hz: float = 500.0,
+) -> Tuple[np.ndarray, str]:
+    """按标准四步链自动剥离项 A，提取纯净干涉项 B（带对称镜像缓冲防边界漂移）。"""
+    x = np.ascontiguousarray(sig_raw, dtype=np.float64)
+    n = len(x)
+    if n < 32:
+        return x - np.mean(x), "去均值"
+
+    pad = min(n - 1, min(max(n // 4, 2000), 500_000))
+    x_ext = np.pad(x - np.mean(x), (pad, pad), mode="reflect")
+
+    steps: list[str] = []
+    nyq = 0.5 * float(fs)
+    hp_eff = min(float(hp_hz), 0.25 * float(f_m), 0.4 * nyq)
+    if hp_eff > 0:
+        x_ext = apply_zero_phase_butter(x_ext, hp_eff, 4, fs, "high")
+        steps.append(f"高通({hp_eff:g}Hz)")
+
+    bw_notch = min(max(600.0, 0.04 * float(f_m)), 0.25 * float(f_m))
+    for k_harm in (1, 2):
+        fk = k_harm * float(f_m)
+        if 0 < fk < 0.92 * nyq and bw_notch < fk:
+            x_ext = apply_zero_phase_notch(x_ext, fk, bw_notch, fs)
+            steps.append(f"陷波({fk/1e3:g}kHz)")
+
+    lp_eff = min(1.8e6, 0.76 * nyq)
+    if lp_eff > max(hp_eff * 2.0, 3.0 * float(f_m)):
+        x_ext = apply_zero_phase_butter(x_ext, lp_eff, 4, fs, "low")
+        steps.append(f"低通({lp_eff/1e6:g}MHz)")
+
+    out = np.ascontiguousarray(x_ext[pad:-pad], dtype=np.float64)
+    return out, " → ".join(steps)
+
+
+def compute_wms_2f_dispersion(
+    sig_b: np.ndarray,
+    fs: float,
+    f_m: float = 5000.0,
+    bw_lock_hz: float = 15.0,
+    opd_m: float = 15.0,
+    gamma_ghz: float = 1.5,
+    ch2_seg: Optional[np.ndarray] = None,
+    directional_unwrap: bool = True,
+    source_label: str = "干涉项B",
+) -> WMS2fResult:
+    """执行路线二有向 Hilbert 干涉相位还原、实时 1f 调制深度标定与 2f 色散锁相解调。
+
+    核心机制：
+    1. 无移频器（同差 MZI）时，高频正弦每半个调制周期换向一次；常规单向 Hilbert 会把往返扫频全波整流，
+       产生巨大的假 2f 分量。开启 `directional_unwrap=True` 后：
+       - 若存在同步 `ch2_seg`，用正交载波锁相追踪 `CH2` 的 `f_m` 瞬时参考相位 `theta_ref(t)`，并由条纹角速度平方
+         在 `2*f_m` 处的谷点自动标定激光器动态热滞后角 `psi(t)`，在真实光频换向点翻转角速度符号；
+       - 若无 `ch2_seg`（如仅导入了单列分离后 CSV），自动回退为条纹包络自同步换向追踪。
+    2. 在 `20 kSa/s`（或 `>= 4*f_m`）抗混叠块平均降采样域内执行零相位双向巴特沃斯锁相滤波，
+       兼顾 `5,000,000` 点约 `1 s` 级超快响应与毫弧度级边界稳定性。
+    """
+    y = np.ascontiguousarray(sig_b, dtype=np.float64)
+    n = len(y)
+    fs_f = float(fs)
+    fm_f = float(f_m)
+    bw_f = float(bw_lock_hz)
+    opd_f = float(opd_m)
+    gamma_f = float(gamma_ghz)
+
+    if n < 64:
+        raise ValueError("相位与 2f 解调至少需要 64 个采样点")
+    if fs_f <= 0 or fm_f <= 0 or fm_f >= 0.45 * fs_f:
+        raise ValueError(f"调制频率 f_m={fm_f:g} Hz 必须满足 0 < f_m < 0.45*fs ({0.45*fs_f:g} Hz)")
+    if bw_f <= 0 or bw_f >= 0.45 * fm_f:
+        raise ValueError(f"锁相低通带宽 BW={bw_f:g} Hz 必须满足 0 < BW < 0.45*f_m ({0.45*fm_f:g} Hz)")
+    if opd_f <= 0 or gamma_f <= 0:
+        raise ValueError("光程差 ΔL 与气体半高半宽 γ 必须大于 0")
+
+    # MZI 光程差 ΔL = n_g * ΔL_geo = 15 m 时，时延 τ = ΔL / c ≈ 50 ns，FSR = c / ΔL ≈ 20.0 MHz
+    fsr_mhz = 299.792458 / opd_f
+    omega_m = 2.0 * np.pi * fm_f
+
+    target_fs_dec = max(4.0 * fm_f, 20000.0, 20.0 * bw_f)
+    decim = max(1, int(fs_f // target_fs_dec))
+    n_dec = max(8, n // decim)
+    if n_dec * decim > n:
+        decim = max(1, n // 8)
+        n_dec = n // decim
+    n_trim = n_dec * decim
+    fs_dec = fs_f / float(decim)
+
+    t_full = np.arange(n, dtype=np.float64) / fs_f
+    t_dec = (np.arange(n_dec, dtype=np.float64) + 0.5) * (float(decim) / fs_f)
+    guard = max(1, int(round(0.02 * n_dec)))
+
+    # 1. 带对称镜像短缓冲的 FFT Hilbert 变换与相邻采样点复共轭相位步长 dz
+    pad_h = min(n - 1, max(64, int(round(min(0.005 * fs_f, 25.0 * fs_f / fm_f)))))
+    y_pad = np.pad(y - np.mean(y), (pad_h, pad_h), mode="reflect")
+    z = analytic_signal_hilbert(y_pad)[pad_h : pad_h + n]
+    dz = np.empty(n, dtype=np.float64)
+    dz[0] = 0.0
+    dz[1:] = np.angle(z[1:] * np.conj(z[:-1]))
+
+    used_ch2 = False
+    v_slow_dec: Optional[np.ndarray] = None
+    warn_parts: list[str] = []
+
+    has_valid_ch2 = ch2_seg is not None and len(ch2_seg) == n
+    if has_valid_ch2:
+        ch2_arr = np.ascontiguousarray(ch2_seg, dtype=np.float64)
+        v_raw_dec = ch2_arr[:n_trim].reshape(n_dec, decim).mean(axis=1)
+        fc_vslow = min(max(30.0, 2.0 * bw_f), 0.25 * fm_f, 0.4 * fs_dec)
+        v_slow_dec = _reflect_lowpass_1d(v_raw_dec, fc_vslow, fs_dec, order=4)
+
+        # 提取 CH2 上 f_m 调制分量，判断 CH2 是否真包含高频正弦参考
+        ch2_ac_trim = ch2_arr[:n_trim] - np.interp(t_full[:n_trim], t_dec, v_slow_dec)
+        carrier = omega_m * t_full[:n_trim]
+        fc_ref = min(max(25.0, 1.5 * bw_f), 0.25 * fm_f, 0.4 * fs_dec)
+        i_ref = _reflect_lowpass_1d(
+            (2.0 * ch2_ac_trim * np.cos(carrier)).reshape(n_dec, decim).mean(axis=1),
+            fc_ref,
+            fs_dec,
+            order=4,
+        )
+        q_ref = _reflect_lowpass_1d(
+            (-2.0 * ch2_ac_trim * np.sin(carrier)).reshape(n_dec, decim).mean(axis=1),
+            fc_ref,
+            fs_dec,
+            order=4,
+        )
+        amp_ref_mv = float(np.median(np.hypot(i_ref, q_ref)) * 1e3)
+        if amp_ref_mv >= 0.25:
+            used_ch2 = True
+            dtheta_dec = np.unwrap(np.arctan2(q_ref, i_ref))
+            if 2 * guard < n_dec:
+                dtheta_dec[:guard] = dtheta_dec[guard]
+                dtheta_dec[-guard:] = dtheta_dec[-guard - 1]
+            theta_ref = omega_m * t_full + np.interp(t_full, t_dec, dtheta_dec)
+        else:
+            warn_parts.append(
+                f"CH2 在 {fm_f:g} Hz 处调制幅值过小 ({amp_ref_mv:.2f} mV)，已自动回退为条纹包络自同步换向追踪"
+            )
+
+    if directional_unwrap:
+        w2 = (np.maximum(dz[:n_trim], 0.0)) ** 2
+        fc_psi = min(max(4.0, 0.35 * bw_f), 0.2 * fs_dec)
+        if used_ch2:
+            c2_sm = _reflect_lowpass_1d(
+                (w2 * np.cos(2.0 * theta_ref[:n_trim])).reshape(n_dec, decim).mean(axis=1),
+                fc_psi,
+                fs_dec,
+                order=2,
+            )
+            s2_sm = _reflect_lowpass_1d(
+                (w2 * np.sin(2.0 * theta_ref[:n_trim])).reshape(n_dec, decim).mean(axis=1),
+                fc_psi,
+                fs_dec,
+                order=2,
+            )
+            psi_dec = 0.5 * np.unwrap(np.arctan2(-s2_sm, -c2_sm))
+            if 2 * guard < n_dec:
+                psi_dec[:guard] = psi_dec[guard]
+                psi_dec[-guard:] = psi_dec[-guard - 1]
+            theta_opt = theta_ref - np.interp(t_full, t_dec, psi_dec)
+            psi_deg_arr = np.degrees(psi_dec)
+            psi_deg_mean = float(np.mean(psi_deg_arr))
+            psi_deg_min = float(np.min(psi_deg_arr))
+            psi_deg_max = float(np.max(psi_deg_arr))
+            psi_us_mean = float((np.mean(psi_dec) / (2.0 * np.pi)) / fm_f * 1e6)
+            mode_label = "同步CH2换向解缠"
+        else:
+            # 无 CH2 自同步兜底：直接从条纹速度平方的 2*f_m 谷点锁定换向参考相位
+            two_carrier = 2.0 * omega_m * t_full[:n_trim]
+            c2_sm = _reflect_lowpass_1d(
+                (w2 * np.cos(two_carrier)).reshape(n_dec, decim).mean(axis=1),
+                fc_psi,
+                fs_dec,
+                order=2,
+            )
+            s2_sm = _reflect_lowpass_1d(
+                (w2 * np.sin(two_carrier)).reshape(n_dec, decim).mean(axis=1),
+                fc_psi,
+                fs_dec,
+                order=2,
+            )
+            phi0_dec = 0.5 * np.unwrap(np.arctan2(s2_sm, -c2_sm))
+            if 2 * guard < n_dec:
+                phi0_dec[:guard] = phi0_dec[guard]
+                phi0_dec[-guard:] = phi0_dec[-guard - 1]
+            theta_opt = omega_m * t_full - np.interp(t_full, t_dec, phi0_dec)
+            psi_deg_mean = 0.0
+            psi_deg_min = 0.0
+            psi_deg_max = 0.0
+            psi_us_mean = 0.0
+            mode_label = "条纹自同步换向解缠(无CH2)"
+            if not warn_parts:
+                warn_parts.append(
+                    "当前未关联同步 CH2，已启用条纹速度包络自同步换向解缠（加载含 CH2 数据或选择外部 CH2 可解锁 2f-驱动电压光谱与慢扫自动对齐）"
+                )
+        sgn = np.where(np.sin(theta_opt) >= 0.0, 1.0, -1.0)
+    else:
+        # 常规单向 Hilbert 解缠（用于有 AOM 外差移频场景，或直观对照无 AOM 时的全波整流假 2f）
+        if used_ch2:
+            theta_opt = theta_ref
+            mode_label = "常规单向Hilbert(CH2参考对照)"
+        else:
+            theta_opt = omega_m * t_full
+            mode_label = "常规单向Hilbert(无换向翻转)"
+        psi_deg_mean = psi_deg_min = psi_deg_max = psi_us_mean = 0.0
+        sgn = np.ones(n, dtype=np.float64)
+
+    om_dir = (dz * fs_f) * sgn
+
+    # 2. 正交混频 + 抗混叠块平均降采样 + 零相位巴特沃斯锁相低通
+    # Phi(t) = A1*cos(theta) + B1*sin(theta) + A2*cos(2*theta) + B2*sin(2*theta)
+    # => dPhi/dt = -w_m*A1*sin(theta) + w_m*B1*cos(theta) - 2*w_m*A2*sin(2*theta) + 2*w_m*B2*cos(2*theta)
+    m1s = (om_dir[:n_trim] * np.sin(theta_opt[:n_trim])).reshape(n_dec, decim).mean(axis=1)
+    m1c = (om_dir[:n_trim] * np.cos(theta_opt[:n_trim])).reshape(n_dec, decim).mean(axis=1)
+    m2s = (om_dir[:n_trim] * np.sin(2.0 * theta_opt[:n_trim])).reshape(n_dec, decim).mean(axis=1)
+    m2c = (om_dir[:n_trim] * np.cos(2.0 * theta_opt[:n_trim])).reshape(n_dec, decim).mean(axis=1)
+
+    a1 = -2.0 * _reflect_lowpass_1d(m1s, bw_f, fs_dec, order=4) / omega_m
+    b1 = 2.0 * _reflect_lowpass_1d(m1c, bw_f, fs_dec, order=4) / omega_m
+    x2f = -2.0 * _reflect_lowpass_1d(m2s, bw_f, fs_dec, order=4) / (2.0 * omega_m)
+    y2f = 2.0 * _reflect_lowpass_1d(m2c, bw_f, fs_dec, order=4) / (2.0 * omega_m)
+
+    beta_1f = np.hypot(a1, b1)
+    dnu_m_mhz = beta_1f * fsr_mhz / (2.0 * np.pi)
+    m_index = dnu_m_mhz / (1000.0 * gamma_f)
+    r2f = np.hypot(x2f, y2f)
+
+    # 3. 截取窗口中心约 3 个调制周期生成微观相位还原核验预览
+    n_zoom = min(n, max(64, int(round(3.0 * fs_f / fm_f))))
+    z0 = max(0, (n - n_zoom) // 2)
+    z1 = z0 + n_zoom
+    t_zoom_us = np.arange(n_zoom, dtype=np.float64) / fs_f * 1e6
+    phi_dir_raw = np.cumsum(dz[z0:z1] * sgn[z0:z1])
+    # 去除局部均值与慢斜坡，突出 ±beta 正弦相位振荡
+    xz = np.arange(n_zoom, dtype=np.float64)
+    phi_dir_zoom = phi_dir_raw - np.polyval(np.polyfit(xz, phi_dir_raw, 1), xz)
+    phi_rect_raw = np.cumsum(dz[z0:z1])
+    phi_rect_zoom = phi_rect_raw - phi_rect_raw[0]
+    sgn_zoom = sgn[z0:z1].copy()
+
+    return WMS2fResult(
+        source_label=source_label,
+        mode_label=mode_label,
+        used_ch2=used_ch2,
+        directional_unwrap=bool(directional_unwrap),
+        fs=fs_f,
+        f_m=fm_f,
+        bw_lock_hz=bw_f,
+        opd_m=opd_f,
+        fsr_mhz=fsr_mhz,
+        gamma_ghz=gamma_f,
+        psi_deg_mean=psi_deg_mean,
+        psi_us_mean=psi_us_mean,
+        psi_deg_min=psi_deg_min,
+        psi_deg_max=psi_deg_max,
+        t_dec=t_dec,
+        v_slow_dec=v_slow_dec,
+        beta_1f=beta_1f,
+        dnu_m_mhz=dnu_m_mhz,
+        m_index=m_index,
+        x2f=x2f,
+        y2f=y2f,
+        r2f=r2f,
+        t_zoom_us=t_zoom_us,
+        phi_dir_zoom=phi_dir_zoom,
+        phi_rect_zoom=phi_rect_zoom,
+        sgn_zoom=sgn_zoom,
+        warning_msg="；".join(warn_parts),
+    )
+
+
+def subtract_wms_2f_baseline(
+    curr: WMS2fResult,
+    bg: WMS2fBaseline,
+    align_by_ch2: bool = True,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float, str]:
+    """将当前 2f 解调结果扣除零气 2f 本底，可选按 CH2 慢扫波形互相关自动对齐触发起始相位。"""
+    n_c = len(curr.t_dec)
+    if n_c == 0 or len(bg.t_dec) == 0:
+        z = np.zeros(n_c, dtype=np.float64)
+        return z, z.copy(), z.copy(), 0.0, "空本底"
+
+    # 先按相对时间重采样到与当前解调结果等长的网格
+    t_c = curr.t_dec - curr.t_dec[0]
+    t_b = bg.t_dec - bg.t_dec[0]
+    bg_x = np.interp(t_c, t_b, bg.x2f)
+    bg_y = np.interp(t_c, t_b, bg.y2f)
+    shift_ms = 0.0
+    align_note = "按时间轴直接对齐相减"
+
+    if (
+        align_by_ch2
+        and curr.v_slow_dec is not None
+        and bg.v_slow_dec is not None
+        and len(curr.v_slow_dec) == n_c
+        and len(bg.v_slow_dec) >= 8
+    ):
+        vc = curr.v_slow_dec - np.mean(curr.v_slow_dec)
+        vb = np.interp(t_c, t_b, bg.v_slow_dec)
+        vb = vb - np.mean(vb)
+        if np.std(vc) > 1e-4 and np.std(vb) > 1e-4:
+            # FFT 循环互相关定位两次示波器采样之间的慢扫相位偏移
+            corr = np.fft.irfft(np.fft.rfft(vc) * np.conj(np.fft.rfft(vb)), n=n_c)
+            shift_idx = int(np.argmax(corr))
+            if shift_idx > n_c // 2:
+                shift_idx -= n_c
+            bg_x = np.roll(bg_x, shift_idx)
+            bg_y = np.roll(bg_y, shift_idx)
+            dt_dec = float(t_c[1] - t_c[0]) if n_c > 1 else 0.0
+            shift_ms = shift_idx * dt_dec * 1e3
+            v_err_mv = float(np.std(curr.v_slow_dec - np.roll(np.interp(t_c, t_b, bg.v_slow_dec), shift_idx)) * 1e3)
+            align_note = f"CH2慢扫自动对齐(偏移 {shift_ms:+.2f} ms, 电压残差 {v_err_mv:.2f} mV)"
+
+    dx2f = curr.x2f - bg_x
+    dy2f = curr.y2f - bg_y
+    dr2f = np.hypot(dx2f, dy2f)
+    return dx2f, dy2f, dr2f, shift_ms, align_note
+
+
+def save_wms_2f_csv(
+    filepath: str,
+    res: WMS2fResult,
+    dx2f: Optional[np.ndarray] = None,
+    dy2f: Optional[np.ndarray] = None,
+) -> Path:
+    """保存路线二 2f 解调与本底测试结果 CSV（同时可直接作为后续零气本底 CSV 重新加载）。"""
+    out_path = Path(filepath)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cols: Dict[str, np.ndarray] = {
+        "time_s": res.t_dec,
+        "v_slow_V": res.v_slow_dec if res.v_slow_dec is not None else np.full_like(res.t_dec, np.nan),
+        "beta_1f_rad": res.beta_1f,
+        "dnu_m_MHz": res.dnu_m_mhz,
+        "m_index": res.m_index,
+        "x2f_rad": res.x2f,
+        "y2f_rad": res.y2f,
+        "r2f_rad": res.r2f,
+    }
+    if dx2f is not None and dy2f is not None and len(dx2f) == len(res.t_dec):
+        cols["dx2f_net_rad"] = dx2f
+        cols["dy2f_net_rad"] = dy2f
+        cols["dr2f_net_rad"] = np.hypot(dx2f, dy2f)
+    pd.DataFrame(cols).to_csv(out_path, index=False, encoding="utf-8")
+    return out_path
+
+
+def load_wms_2f_baseline_csv(filepath: str, default_fm: float = 5000.0) -> WMS2fBaseline:
+    """读取由 `save_wms_2f_csv` 导出的零气本底 CSV 文件。"""
+    p = Path(filepath)
+    if not p.is_file():
+        raise FileNotFoundError(f"找不到本底 CSV 文件: {filepath}")
+    df = pd.read_csv(p)
+    required = {"time_s", "x2f_rad", "y2f_rad"}
+    if not required.issubset(set(df.columns)):
+        raise ValueError(
+            f"本底 CSV 缺少必要列 {sorted(required)}，请使用【路线二 2f 解调】导出的 2f 数据 CSV。"
+        )
+    t_dec = df["time_s"].to_numpy(dtype=np.float64)
+    x2f = df["x2f_rad"].to_numpy(dtype=np.float64)
+    y2f = df["y2f_rad"].to_numpy(dtype=np.float64)
+    v_slow = None
+    if "v_slow_V" in df.columns and not df["v_slow_V"].isna().all():
+        v_slow = df["v_slow_V"].interpolate(limit_direction="both").to_numpy(dtype=np.float64)
+    return WMS2fBaseline(
+        name=p.name,
+        f_m=float(default_fm),
+        t_dec=t_dec,
+        x2f=x2f,
+        y2f=y2f,
+        v_slow_dec=v_slow,
+    )

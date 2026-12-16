@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QCL 干涉与光谱信号分析工具 v1.26 | 官方网站</title>
+  <title>QCL 干涉与光谱信号分析工具 v1.27 | 官方网站</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -260,8 +260,8 @@
   <header class="hero">
     <div class="container">
       <div class="hero-top">
-        <span class="pill">当前版本：v1.26</span>
-        <span class="pill">更新日期：2026-12-15</span>
+        <span class="pill">当前版本：v1.27</span>
+        <span class="pill">更新日期：2026-12-16</span>
         <span class="pill">底座要求：v1.0</span>
         <span class="pill">Windows 64-bit 绿色单文件</span>
       </div>
@@ -274,8 +274,8 @@
         <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
           下载最新版底座安装包 (.exe)
         </a>
-        <a class="btn btn-secondary" href="updates/qcl_tool_v1.26.zip">
-          下载 v1.26 热更新包 (118.2 KB)
+        <a class="btn btn-secondary" href="updates/qcl_tool_v1.27.zip">
+          下载 v1.27 热更新包 (129.4 KB)
         </a>
         <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
           查看版本清单 (manifest.json)
@@ -285,7 +285,7 @@
         </a>
       </div>
       <div class="meta-strip">
-        在线热更新校验 SHA-256：<code>1d13c14fc2ba4fd4fb272a7e5404c4b72be1b0a23016037d0981b64a0952239a</code> &nbsp;|&nbsp; 共发布 <strong>27</strong> 个历史版本
+        在线热更新校验 SHA-256：<code>12cd3e0ebf3d7f8ec0f17fcd38c269621353862e351498ddf2e691bdb8ef9741</code> &nbsp;|&nbsp; 共发布 <strong>28</strong> 个历史版本
       </div>
     </div>
   </header>
@@ -334,16 +334,34 @@
 
     <section>
       <div class="changelog-bar">
-        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.26）</h2>
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v1.27）</h2>
         <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
       </div>
       <div id="releaseList">
-        <article class="release-card is-latest" data-version="v1.26">
+        <article class="release-card is-latest" data-version="v1.27">
           <div class="release-head">
             <div class="release-title-wrap">
-              <span class="badge latest">v1.26</span>
-              <span class="cat">体验优化</span>
+              <span class="badge latest">v1.27</span>
+              <span class="cat">核心新功能</span>
               <span class="tag-latest">当前最新版</span>
+              <h3>新增【路线二 2f 解调】页签：同步 CH2 换向 Hilbert 相位还原、实时调制深度标定与零气本底扣除</h3>
+            </div>
+            <time class="release-date">2026-12-16</time>
+          </div>
+          <ul class="release-notes">
+            <li>新增【路线二 2f 解调】选项卡（并在【干涉分离】页提供【送入 2f 解调 →】一键直达）：支持自动衔接【干涉分离】项 B 或一键标准四步分离项 B。</li>
+            <li>攻克无移频器（AOM）同差干涉仪在高频正弦波峰/波谷换向时的全波整流假 2f 难题：通过同步 CH2 正交载波锁相与动态热滞后角 ψ(t) 追踪，在真实光频换向点翻转相位增量符号（亦兼容无 CH2 单列 CSV 的条纹包络自同步换向兜底）。</li>
+            <li>四宫格同步展示：① 微观有向相位还原核验（对照普通单向 Hilbert 累加）；② 全周期 1f 实时调制深度 Δν_m(t) 与常压调制系数 m(t)；③ 2f 色散锁相曲线 X_2f / Y_2f；④ 2f—慢扫驱动电压光谱（上下扫重合度核验）。</li>
+            <li>内置零气本底测试与一键扣本底闭环：支持【设为零气本底】【保存/加载本底 CSV】【扣除零气本底】及【CH2 慢扫自动对齐】（自动消除两次示波器采样触发起始相位差）。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py, qcl_tool/app.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v1.26">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v1.26</span>
+              <span class="cat">体验优化</span>
+              
               <h3>【干涉分离】切换窗口/点数时自动保留当前处理链并重放</h3>
             </div>
             <time class="release-date">2026-12-15</time>
