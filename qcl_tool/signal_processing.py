@@ -1292,21 +1292,39 @@ def subtract_wms_2f_baseline(
         and len(curr.v_slow_dec) == n_c
         and len(bg.v_slow_dec) >= 8
     ):
-        vc = curr.v_slow_dec - np.mean(curr.v_slow_dec)
-        vb = np.interp(t_c, t_b, bg.v_slow_dec)
-        vb = vb - np.mean(vb)
+        vc_raw = np.asarray(curr.v_slow_dec, dtype=np.float64)
+        vb_raw = np.asarray(bg.v_slow_dec, dtype=np.float64)
+        vc = vc_raw - np.mean(vc_raw)
+        vb_time = np.interp(t_c, t_b, vb_raw)
+        vb = vb_time - np.mean(vb_time)
         if np.std(vc) > 1e-4 and np.std(vb) > 1e-4:
-            # FFT 循环互相关定位两次示波器采样之间的慢扫相位偏移
+            # 用互相关估算触发时间偏移用于日志提示
             corr = np.fft.irfft(np.fft.rfft(vc) * np.conj(np.fft.rfft(vb)), n=n_c)
             shift_idx = int(np.argmax(corr))
             if shift_idx > n_c // 2:
                 shift_idx -= n_c
-            bg_x = np.roll(bg_x, shift_idx)
-            bg_y = np.roll(bg_y, shift_idx)
             dt_dec = float(t_c[1] - t_c[0]) if n_c > 1 else 0.0
             shift_ms = shift_idx * dt_dec * 1e3
-            v_err_mv = float(np.std(curr.v_slow_dec - np.roll(np.interp(t_c, t_b, bg.v_slow_dec), shift_idx)) * 1e3)
-            align_note = f"CH2慢扫自动对齐(偏移 {shift_ms:+.2f} ms, 电压残差 {v_err_mv:.2f} mV)"
+
+            # 按慢扫上扫/下扫方向在电压域直接匹配插值，彻底消除 np.roll 首尾拼接跳变
+            dv_c = np.gradient(vc_raw)
+            dv_b = np.gradient(vb_raw)
+            c_up = dv_c >= 0.0
+            b_up = dv_b >= 0.0
+
+            bg_x_v = bg_x.copy()
+            bg_y_v = bg_y.copy()
+            for mask_c, mask_b in ((c_up, b_up), (~c_up, ~b_up)):
+                if np.any(mask_c) and np.sum(mask_b) >= 4:
+                    vb_seg = vb_raw[mask_b]
+                    ord_b = np.argsort(vb_seg)
+                    vb_sorted = vb_seg[ord_b]
+                    bg_x_v[mask_c] = np.interp(vc_raw[mask_c], vb_sorted, bg.x2f[mask_b][ord_b])
+                    bg_y_v[mask_c] = np.interp(vc_raw[mask_c], vb_sorted, bg.y2f[mask_b][ord_b])
+
+            bg_x = bg_x_v
+            bg_y = bg_y_v
+            align_note = f"CH2电压域双向对齐(触发差 {shift_ms:+.1f} ms, 无拼接跳变)"
 
     dx2f = curr.x2f - bg_x
     dy2f = curr.y2f - bg_y

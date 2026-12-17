@@ -1,14 +1,27 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v2.0",
-  "updated_at": "2026-12-16",
+  "version": "v2.1",
+  "updated_at": "2026-12-17",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v2.0.zip",
-  "sha256": "3e290f1521aa5b89b532ae540e6fa8474d3eea8e7e344a299c37a64f5c4ffdcf",
-  "size_bytes": 139129,
+  "zip_path": "updates/qcl_tool_v2.1.zip",
+  "sha256": "d391549433e481f1cf50319478b229a454dc4670d3b9b84335dd5b56c1bac958",
+  "size_bytes": 139564,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v2.1",
+      "date": "2026-12-17",
+      "category": "算法修复",
+      "title": "修复【2f解调】扣除零气本底跨周期对齐时的垂直拼接跳变台阶",
+      "highlights": [
+        "将 `subtract_wms_2f_baseline` 的 CH2 对齐方式由时间轴循环移位 (`np.roll`) 升级为【CH2 上扫/下扫电压域双向直接匹配插值】，彻底消除因两次采样触发位置不同而在曲线中间（如 1.24 V 附近）产生的垂直跳变假峰。"
+      ],
+      "modules": [
+        "qcl_tool/signal_processing.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v2.0",
       "date": "2026-12-16",

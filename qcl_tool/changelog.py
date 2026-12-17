@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v2.0"
-APP_UPDATED_AT = "2026-12-16"
+APP_VERSION = "v2.1"
+APP_UPDATED_AT = "2026-12-17"
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,16 @@ class GuideSection:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v2.1",
+        date="2026-12-17",
+        category="算法修复",
+        title="修复【2f解调】扣除零气本底跨周期对齐时的垂直拼接跳变台阶",
+        highlights=(
+            "将 `subtract_wms_2f_baseline` 的 CH2 对齐方式由时间轴循环移位 (`np.roll`) 升级为【CH2 上扫/下扫电压域双向直接匹配插值】，彻底消除因两次采样触发位置不同而在曲线中间（如 1.24 V 附近）产生的垂直跳变假峰。",
+        ),
+        modules=("qcl_tool/signal_processing.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v2.0",
         date="2026-12-16",

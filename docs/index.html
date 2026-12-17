@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QCL 干涉与光谱信号分析工具 v2.0 | 官方网站</title>
+  <title>QCL 干涉与光谱信号分析工具 v2.1 | 官方网站</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -260,8 +260,8 @@
   <header class="hero">
     <div class="container">
       <div class="hero-top">
-        <span class="pill">当前版本：v2.0</span>
-        <span class="pill">更新日期：2026-12-16</span>
+        <span class="pill">当前版本：v2.1</span>
+        <span class="pill">更新日期：2026-12-17</span>
         <span class="pill">底座要求：v1.0</span>
         <span class="pill">Windows 64-bit 绿色单文件</span>
       </div>
@@ -274,8 +274,8 @@
         <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
           下载最新版底座安装包 (.exe)
         </a>
-        <a class="btn btn-secondary" href="updates/qcl_tool_v2.0.zip">
-          下载 v2.0 热更新包 (135.9 KB)
+        <a class="btn btn-secondary" href="updates/qcl_tool_v2.1.zip">
+          下载 v2.1 热更新包 (136.3 KB)
         </a>
         <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
           查看版本清单 (manifest.json)
@@ -285,7 +285,7 @@
         </a>
       </div>
       <div class="meta-strip">
-        在线热更新校验 SHA-256：<code>3e290f1521aa5b89b532ae540e6fa8474d3eea8e7e344a299c37a64f5c4ffdcf</code> &nbsp;|&nbsp; 共发布 <strong>29</strong> 个历史版本
+        在线热更新校验 SHA-256：<code>d391549433e481f1cf50319478b229a454dc4670d3b9b84335dd5b56c1bac958</code> &nbsp;|&nbsp; 共发布 <strong>30</strong> 个历史版本
       </div>
     </div>
   </header>
@@ -334,16 +334,31 @@
 
     <section>
       <div class="changelog-bar">
-        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v2.0）</h2>
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v2.1）</h2>
         <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
       </div>
       <div id="releaseList">
-        <article class="release-card is-latest" data-version="v2.0">
+        <article class="release-card is-latest" data-version="v2.1">
           <div class="release-head">
             <div class="release-title-wrap">
-              <span class="badge latest">v2.0</span>
-              <span class="cat">里程碑大版本</span>
+              <span class="badge latest">v2.1</span>
+              <span class="cat">算法修复</span>
               <span class="tag-latest">当前最新版</span>
+              <h3>修复【2f解调】扣除零气本底跨周期对齐时的垂直拼接跳变台阶</h3>
+            </div>
+            <time class="release-date">2026-12-17</time>
+          </div>
+          <ul class="release-notes">
+            <li>将 `subtract_wms_2f_baseline` 的 CH2 对齐方式由时间轴循环移位 (`np.roll`) 升级为【CH2 上扫/下扫电压域双向直接匹配插值】，彻底消除因两次采样触发位置不同而在曲线中间（如 1.24 V 附近）产生的垂直跳变假峰。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v2.0">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v2.0</span>
+              <span class="cat">里程碑大版本</span>
+              
               <h3>2.0 架构焕新：整合七大核心工作流页签（三合一【滤波处理】+【2f解调】）并内置全场景【使用说明】</h3>
             </div>
             <time class="release-date">2026-12-16</time>
