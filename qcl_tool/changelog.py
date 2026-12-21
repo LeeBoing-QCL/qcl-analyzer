@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v2.2"
+APP_VERSION = "v2.2.1"
 APP_UPDATED_AT = "2026-12-21"
 
 
@@ -39,6 +39,16 @@ class GuideSection:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v2.2.1",
+        date="2026-12-21",
+        category="界面排版优化",
+        title="精简【干涉分离】【2f解调】【非线性矫正】工具栏文案并优化多行排版，彻底消除按钮省略号与右侧挤压",
+        highlights=(
+            "将【干涉分离】【2f解调】【非线性矫正】中过长的按钮文案精简紧凑，移除按钮末尾多余省略号，并将状态提示独立成行，小窗/高分屏缩放下全部控件清晰完整显示。",
+        ),
+        modules=("qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v2.2",
         date="2026-12-21",

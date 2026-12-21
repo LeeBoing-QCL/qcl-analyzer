@@ -1,14 +1,27 @@
 {
   "name": "QCL 干涉与光谱信号分析工具",
-  "version": "v2.2",
+  "version": "v2.2.1",
   "updated_at": "2026-12-21",
   "min_shell_version": "1.0",
-  "zip_path": "updates/qcl_tool_v2.2.zip",
-  "sha256": "3b6180950c9f8bfd031a5242dbc834e60d9cc0c95f90931d6aadfb094c38e310",
-  "size_bytes": 145213,
+  "zip_path": "updates/qcl_tool_v2.2.1.zip",
+  "sha256": "db836d8cf6beedcd8e6cffe95f2aa4c381b0dd2e2aef9d56f93d553049b58a68",
+  "size_bytes": 145163,
   "installer_url": "https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest",
   "website_url": "https://leeboing-qcl.github.io/qcl-analyzer/",
   "changelog": [
+    {
+      "version": "v2.2.1",
+      "date": "2026-12-21",
+      "category": "界面排版优化",
+      "title": "精简【干涉分离】【2f解调】【非线性矫正】工具栏文案并优化多行排版，彻底消除按钮省略号与右侧挤压",
+      "highlights": [
+        "将【干涉分离】【2f解调】【非线性矫正】中过长的按钮文案精简紧凑，移除按钮末尾多余省略号，并将状态提示独立成行，小窗/高分屏缩放下全部控件清晰完整显示。"
+      ],
+      "modules": [
+        "qcl_tool/app.py",
+        "qcl_tool/changelog.py"
+      ]
+    },
     {
       "version": "v2.2",
       "date": "2026-12-21",

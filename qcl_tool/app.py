@@ -662,32 +662,31 @@ class QCLAnalyzerApp:
         s_r2 = ttk.Frame(b_sep)
         s_r2.pack(fill=tk.X, pady=(0, 3))
         ttk.Label(s_r2, text="陷波 f0:").pack(side=tk.LEFT)
-        ent_s_n0 = ttk.Entry(s_r2, textvariable=self.var_sep_notch_f0, width=7)
-        ent_s_n0.pack(side=tk.LEFT, padx=(3, 6))
+        ent_s_n0 = ttk.Entry(s_r2, textvariable=self.var_sep_notch_f0, width=6)
+        ent_s_n0.pack(side=tk.LEFT, padx=(2, 4))
         ent_s_n0.bind("<Return>", lambda _e: self.sep_apply_notch())
         ttk.Label(s_r2, text="带宽:").pack(side=tk.LEFT)
-        ent_s_nbw = ttk.Entry(s_r2, textvariable=self.var_sep_notch_bw, width=6)
-        ent_s_nbw.pack(side=tk.LEFT, padx=(3, 4))
+        ent_s_nbw = ttk.Entry(s_r2, textvariable=self.var_sep_notch_bw, width=5)
+        ent_s_nbw.pack(side=tk.LEFT, padx=(2, 4))
         ent_s_nbw.bind("<Return>", lambda _e: self.sep_apply_notch())
         ttk.Button(s_r2, text="执行陷波", style="Accent.TButton", command=self.sep_apply_notch).pack(
             side=tk.LEFT, padx=(0, 8)
         )
-        ttk.Label(s_r2, text="(支持 k/M)", foreground="#6B7280").pack(side=tk.LEFT, padx=(0, 8))
 
         ttk.Label(s_r2, text="平滑(ms):").pack(side=tk.LEFT)
-        ttk.Entry(s_r2, textvariable=self.var_sep_smooth_ms, width=6).pack(side=tk.LEFT, padx=(3, 4))
-        ttk.Button(s_r2, text="提取相位/拍频", command=self.sep_extract_phase).pack(side=tk.LEFT)
+        ttk.Entry(s_r2, textvariable=self.var_sep_smooth_ms, width=5).pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Button(s_r2, text="提取相位", command=self.sep_extract_phase).pack(side=tk.LEFT)
         ttk.Button(
             s_r2,
-            text="送入 2f 解调 →",
+            text="送入2f解调",
             style="Accent.TButton",
             command=self.sep_send_to_wms2f,
         ).pack(side=tk.LEFT, padx=(6, 0))
 
-        ttk.Button(s_r2, text="保存分离图片 (.png)", command=lambda: self._save_tab_png("sep")).pack(
-            side=tk.RIGHT, padx=(6, 0)
+        ttk.Button(s_r2, text="保存PNG", command=lambda: self._save_tab_png("sep")).pack(
+            side=tk.RIGHT, padx=(4, 0)
         )
-        ttk.Button(s_r2, text="保存分离数据 (.csv)", command=self._save_sep_csv).pack(side=tk.RIGHT)
+        ttk.Button(s_r2, text="保存CSV", command=self._save_sep_csv).pack(side=tk.RIGHT)
 
         s_r3 = ttk.Frame(b_sep)
         s_r3.pack(fill=tk.X)
@@ -696,15 +695,15 @@ class QCLAnalyzerApp:
         # ---- Tab 5.6: 路线二 2f 解调（同步 CH2 换向 Hilbert 解缠 + 零气本底测试/扣本底） ----
         b_wms = self.tab_wms2f.ctrl_bar
         w_r1 = ttk.Frame(b_wms)
-        w_r1.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(w_r1, text="输入项B:").pack(side=tk.LEFT)
+        w_r1.pack(fill=tk.X, pady=(0, 3))
+        ttk.Label(w_r1, text="项B:").pack(side=tk.LEFT)
         ttk.Combobox(
             w_r1,
             textvariable=self.var_wms_src,
             values=("干涉分离当前项B", "自动四步分离项B", "当前原始信号(已分离CSV)"),
             state="readonly",
-            width=19,
-        ).pack(side=tk.LEFT, padx=(3, 8))
+            width=16,
+        ).pack(side=tk.LEFT, padx=(2, 6))
 
         ttk.Label(w_r1, text="解缠:").pack(side=tk.LEFT)
         ttk.Combobox(
@@ -712,80 +711,82 @@ class QCLAnalyzerApp:
             textvariable=self.var_wms_mode,
             values=("同步CH2换向解缠(无AOM)", "常规单向Hilbert(有AOM对照)"),
             state="readonly",
-            width=21,
-        ).pack(side=tk.LEFT, padx=(3, 8))
+            width=18,
+        ).pack(side=tk.LEFT, padx=(2, 6))
 
         for lbl, var, w in [
-            ("f_m:", self.var_wms_fm, 6),
-            ("锁相BW(Hz):", self.var_wms_bw, 5),
-            ("ΔL(m):", self.var_wms_opd, 5),
-            ("γ(GHz):", self.var_wms_gamma, 5),
+            ("f_m:", self.var_wms_fm, 5),
+            ("BW(Hz):", self.var_wms_bw, 4),
+            ("ΔL(m):", self.var_wms_opd, 4),
+            ("γ(GHz):", self.var_wms_gamma, 4),
         ]:
             ttk.Label(w_r1, text=lbl).pack(side=tk.LEFT)
             ent_w = ttk.Entry(w_r1, textvariable=var, width=w)
-            ent_w.pack(side=tk.LEFT, padx=(2, 6))
+            ent_w.pack(side=tk.LEFT, padx=(2, 5))
             ent_w.bind("<Return>", lambda _e: self.run_wms2f_demod())
 
-        ttk.Button(w_r1, text="选择同步CH2...", command=self._select_nl_ch2).pack(side=tk.LEFT, padx=(2, 6))
-        ttk.Label(w_r1, textvariable=self.var_nl_ch2_status, foreground="#0369A1").pack(side=tk.LEFT)
         ttk.Button(w_r1, text="重置视图", command=self.tab_wms2f.reset_view).pack(side=tk.RIGHT)
 
         w_r2 = ttk.Frame(b_wms)
-        w_r2.pack(fill=tk.X)
+        w_r2.pack(fill=tk.X, pady=(0, 3))
         ttk.Button(
             w_r2,
-            text="1. 执行相位与 2f 解调",
+            text="1.解调2f",
             style="Accent.TButton",
             command=self.run_wms2f_demod,
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(w_r2, text="2. 设为零气本底", command=self.wms2f_set_current_as_baseline).pack(
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(w_r2, text="2.设为本底", command=self.wms2f_set_current_as_baseline).pack(
             side=tk.LEFT, padx=(0, 4)
         )
-        ttk.Button(w_r2, text="加载本底CSV...", command=self.wms2f_load_baseline_csv).pack(
+        ttk.Button(w_r2, text="加载本底", command=self.wms2f_load_baseline_csv).pack(
             side=tk.LEFT, padx=(0, 4)
         )
-        ttk.Button(w_r2, text="清除本底", command=self.wms2f_clear_baseline).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(w_r2, text="清除本底", command=self.wms2f_clear_baseline).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(w_r2, text="选择CH2", command=self._select_nl_ch2).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Checkbutton(
             w_r2,
-            text="扣除零气本底",
+            text="扣除本底",
             variable=self.var_wms_sub_bg,
             command=self._draw_wms2f,
-        ).pack(side=tk.LEFT, padx=(0, 6))
+        ).pack(side=tk.LEFT, padx=(0, 5))
         ttk.Checkbutton(
             w_r2,
-            text="CH2慢扫自动对齐",
+            text="CH2对齐",
             variable=self.var_wms_align_ch2,
             command=self._draw_wms2f,
-        ).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Label(w_r2, textvariable=self.var_wms_bg_status, foreground="#059669").pack(side=tk.LEFT)
+        ).pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Button(w_r2, text="保存 2f 图片 (.png)", command=lambda: self._save_tab_png("wms2f")).pack(
-            side=tk.RIGHT, padx=(6, 0)
+        ttk.Button(w_r2, text="保存PNG", command=lambda: self._save_tab_png("wms2f")).pack(
+            side=tk.RIGHT, padx=(4, 0)
         )
-        ttk.Button(w_r2, text="保存 2f 数据 (.csv)", command=self._save_wms2f_csv).pack(side=tk.RIGHT)
+        ttk.Button(w_r2, text="保存CSV", command=self._save_wms2f_csv).pack(side=tk.RIGHT)
+
+        w_r3 = ttk.Frame(b_wms)
+        w_r3.pack(fill=tk.X)
+        ttk.Label(w_r3, textvariable=self.var_nl_ch2_status, foreground="#0369A1").pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Label(w_r3, textvariable=self.var_wms_bg_status, foreground="#059669").pack(side=tk.LEFT)
 
         # ---- Tab 5: 非线性校正 ----
         b5 = self.tab_nl.ctrl_bar
         r1 = ttk.Frame(b5)
-        r1.pack(fill=tk.X, pady=(0, 4))
-        ttk.Button(r1, text="选择同步CH2...", command=self._select_nl_ch2).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Label(r1, textvariable=self.var_nl_ch2_status, foreground="#0369A1").pack(side=tk.LEFT, padx=(0, 10))
+        r1.pack(fill=tk.X, pady=(0, 3))
+        ttk.Button(r1, text="选择CH2", command=self._select_nl_ch2).pack(side=tk.LEFT, padx=(0, 6))
 
         for lbl, var, w in [
             ("带通(Hz):", self.var_nl_flow, 6),
             ("~", self.var_nl_fhigh, 6),
-            ("f_mod(Hz):", self.var_nl_fmod, 5),
-            ("光程差ΔL(m):", self.var_nl_opd, 5),
+            ("f_mod:", self.var_nl_fmod, 4),
+            ("ΔL(m):", self.var_nl_opd, 4),
             ("ROI(%):", self.var_nl_roi, 4),
-            ("安全电压(V):", self.var_nl_umin, 5),
+            ("安全V:", self.var_nl_umin, 5),
             ("~", self.var_nl_umax, 5),
         ]:
             ttk.Label(r1, text=lbl).pack(side=tk.LEFT)
-            ttk.Entry(r1, textvariable=var, width=w).pack(side=tk.LEFT, padx=(2, 6))
+            ttk.Entry(r1, textvariable=var, width=w).pack(side=tk.LEFT, padx=(2, 5))
 
         r2 = ttk.Frame(b5)
-        r2.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(r2, text="迭代算法:").pack(side=tk.LEFT)
+        r2.pack(fill=tk.X, pady=(0, 3))
+        ttk.Label(r2, text="算法:").pack(side=tk.LEFT)
         self.cmb_nl_algo = ttk.Combobox(
             r2,
             textvariable=self.var_nl_algo,
@@ -795,89 +796,90 @@ class QCLAnalyzerApp:
                 "PI-SNAPID",
             ),
             state="readonly",
-            width=16,
+            width=14,
         )
-        self.cmb_nl_algo.pack(side=tk.LEFT, padx=(4, 10))
+        self.cmb_nl_algo.pack(side=tk.LEFT, padx=(3, 8))
         self.cmb_nl_algo.bind("<<ComboboxSelected>>", self._update_nl_algo_params)
 
         self.nl_algo_param_host = ttk.Frame(r2)
         self.nl_algo_param_host.pack(side=tk.LEFT)
 
         self.nl_frame_wiener = ttk.Frame(self.nl_algo_param_host)
-        ttk.Label(self.nl_frame_wiener, text="热滞后 τ_th(ms):").pack(side=tk.LEFT)
+        ttk.Label(self.nl_frame_wiener, text="τ_th(ms):").pack(side=tk.LEFT)
         ttk.Entry(self.nl_frame_wiener, textvariable=self.var_nl_tau_th, width=5).pack(side=tk.LEFT, padx=(2, 8))
 
         self.nl_frame_qilc = ttk.Frame(self.nl_algo_param_host)
-        ttk.Label(self.nl_frame_qilc, text="自动估计步长（无需手调参数）", foreground="#4B5563").pack(side=tk.LEFT)
+        ttk.Label(self.nl_frame_qilc, text="自动步长", foreground="#4B5563").pack(side=tk.LEFT, padx=(0, 8))
 
         self.nl_frame_snapid = ttk.Frame(self.nl_algo_param_host)
-        ttk.Label(self.nl_frame_snapid, text="增益 K:").pack(side=tk.LEFT)
-        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_kgain, width=5).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Label(self.nl_frame_snapid, text="η1(P):").pack(side=tk.LEFT)
-        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta1, width=5).pack(side=tk.LEFT, padx=(2, 6))
-        ttk.Label(self.nl_frame_snapid, text="η2(I):").pack(side=tk.LEFT)
-        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta2, width=5).pack(side=tk.LEFT, padx=(2, 6))
-        ttk.Label(self.nl_frame_snapid, text="η3(D):").pack(side=tk.LEFT)
-        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta3, width=5).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(self.nl_frame_snapid, text="K:").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_kgain, width=4).pack(side=tk.LEFT, padx=(2, 5))
+        ttk.Label(self.nl_frame_snapid, text="η1:").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta1, width=4).pack(side=tk.LEFT, padx=(2, 5))
+        ttk.Label(self.nl_frame_snapid, text="η2:").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta2, width=4).pack(side=tk.LEFT, padx=(2, 5))
+        ttk.Label(self.nl_frame_snapid, text="η3:").pack(side=tk.LEFT)
+        ttk.Entry(self.nl_frame_snapid, textvariable=self.var_nl_eta3, width=4).pack(side=tk.LEFT, padx=(2, 6))
+
+        ttk.Label(r2, textvariable=self.var_nl_ch2_status, foreground="#0369A1").pack(side=tk.RIGHT)
 
         r3 = ttk.Frame(b5)
-        r3.pack(fill=tk.X, pady=(0, 4))
-        ttk.Checkbutton(r3, text="理想三角波预插值(抗ADC偏置)", variable=self.var_nl_ideal_tri).pack(
-            side=tk.LEFT, padx=(0, 10)
+        r3.pack(fill=tk.X, pady=(0, 3))
+        ttk.Checkbutton(r3, text="理想三角波预插值", variable=self.var_nl_ideal_tri).pack(
+            side=tk.LEFT, padx=(0, 8)
         )
-        ttk.Checkbutton(r3, text="多周期平均(降噪)", variable=self.var_nl_multi_cycle).pack(
-            side=tk.LEFT, padx=(0, 10)
+        ttk.Checkbutton(r3, text="多周期平均", variable=self.var_nl_multi_cycle).pack(
+            side=tk.LEFT, padx=(0, 8)
         )
         ttk.Label(r3, text="点数:").pack(side=tk.LEFT)
-        ttk.Entry(r3, textvariable=self.var_nl_narb, width=6).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Entry(r3, textvariable=self.var_nl_narb, width=6).pack(side=tk.LEFT, padx=(2, 6))
         ttk.Label(r3, text="AFG频率:").pack(side=tk.LEFT)
-        ttk.Entry(r3, textvariable=self.var_nl_afg_freq, width=7).pack(side=tk.LEFT, padx=(2, 8))
-        ttk.Button(r3, text="恢复默认参数", command=self._reset_nl_hyperparams).pack(side=tk.LEFT)
+        ttk.Entry(r3, textvariable=self.var_nl_afg_freq, width=6).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Button(r3, text="恢复默认", command=self._reset_nl_hyperparams).pack(side=tk.LEFT)
 
         r4 = ttk.Frame(b5)
-        r4.pack(fill=tk.X)
+        r4.pack(fill=tk.X, pady=(0, 3))
         ttk.Button(r4, text="1.分析非线性", style="Accent.TButton", command=self.run_nl_analyze).pack(
-            side=tk.LEFT, padx=(0, 6)
+            side=tk.LEFT, padx=(0, 4)
         )
-        ttk.Button(r4, text="2.预插值生成 u1", command=self.run_nl_preinterp).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(r4, text="3.迭代生成 u(n+1)", command=self.run_nl_snapid_next).pack(
-            side=tk.LEFT, padx=(0, 6)
+        ttk.Button(r4, text="2.生成u1", command=self.run_nl_preinterp).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(r4, text="3.迭代u(n+1)", command=self.run_nl_snapid_next).pack(
+            side=tk.LEFT, padx=(0, 4)
         )
-        ttk.Button(r4, text="重置迭代", command=self.reset_nl_state).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(r4, text="重置", command=self.reset_nl_state).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Label(r4, textvariable=self.var_nl_stage, foreground="#B45309", font=("Microsoft YaHei UI", 9, "bold")).pack(
             side=tk.LEFT
         )
 
-        ttk.Button(r4, text="保存图像 (.png)", command=lambda: self._save_tab_png("nl")).pack(
-            side=tk.RIGHT, padx=(6, 0)
+        ttk.Button(r4, text="保存PNG", command=lambda: self._save_tab_png("nl")).pack(
+            side=tk.RIGHT, padx=(4, 0)
         )
-        ttk.Button(r4, text="导出 DG900 波形", style="Accent.TButton", command=self.export_nl_dg900).pack(
+        ttk.Button(r4, text="导出DG900", style="Accent.TButton", command=self.export_nl_dg900).pack(
             side=tk.RIGHT
         )
 
         # 第 5 行：高频正弦信号叠加（固定 1.19~1.34 V 安全区间 0.13 倍，频率自定义）
         r5 = ttk.Frame(b5)
-        r5.pack(fill=tk.X, pady=(4, 0))
+        r5.pack(fill=tk.X, pady=(2, 0))
         ttk.Label(
             r5,
-            text="高频正弦叠加 (固定 1.19~1.34V · 0.13倍):",
+            text="正弦叠加(0.13倍):",
             font=("Microsoft YaHei UI", 9, "bold"),
             foreground="#0369A1",
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Label(r5, text="慢扫 f_slow:").pack(side=tk.LEFT)
-        ttk.Entry(r5, textvariable=self.var_ovl_fslow, width=6).pack(side=tk.LEFT, padx=(2, 6))
-        ttk.Label(r5, text="正弦 f_sin:").pack(side=tk.LEFT)
-        ttk.Entry(r5, textvariable=self.var_ovl_fsin, width=6).pack(side=tk.LEFT, padx=(2, 6))
-        ttk.Label(r5, text="(支持 k/M)", foreground="#6B7280").pack(side=tk.LEFT, padx=(0, 8))
+        ).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Label(r5, text="慢扫:").pack(side=tk.LEFT)
+        ttk.Entry(r5, textvariable=self.var_ovl_fslow, width=5).pack(side=tk.LEFT, padx=(2, 5))
+        ttk.Label(r5, text="正弦:").pack(side=tk.LEFT)
+        ttk.Entry(r5, textvariable=self.var_ovl_fsin, width=5).pack(side=tk.LEFT, padx=(2, 6))
         ttk.Button(
             r5,
-            text="用当前 u_n 叠加导出...",
+            text="当前u_n叠加导出",
             style="Accent.TButton",
             command=lambda: self.export_hf_sine_overlay(use_current_u=True),
-        ).pack(side=tk.LEFT, padx=(0, 6))
+        ).pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(
             r5,
-            text="选任意波 CSV 叠加导出...",
+            text="选CSV叠加导出",
             command=lambda: self.export_hf_sine_overlay(use_current_u=False),
         ).pack(side=tk.LEFT)
         self._update_nl_algo_params()
