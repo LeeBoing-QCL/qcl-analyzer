@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+import os
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -22,6 +24,11 @@ try:
     from scipy.signal import sosfiltfilt as _scipy_sosfiltfilt
 except Exception:  # pragma: no cover - fallback when scipy is unavailable
     _scipy_sosfiltfilt = None
+
+try:
+    from scipy import fft as _scipy_fft
+except Exception:  # pragma: no cover - fallback to numpy.fft
+    _scipy_fft = None
 
 
 @dataclass
@@ -113,8 +120,87 @@ def _try_parse_float(value: str) -> Optional[float]:
         return None
 
 
+def _get_large_csv_cache_path(path: Path) -> Optional[Path]:
+    """为大文件（>= 80 MB）返回 %LOCALAPPDATA%\\QCLAnalyzer\\cache 下的二进制缓存路径。"""
+    try:
+        st = path.stat()
+        if st.st_size < 80 * 1024 * 1024:
+            return None
+        key_src = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8", errors="replace")
+        digest = hashlib.sha256(key_src).hexdigest()[:20]
+        base = os.environ.get("LOCALAPPDATA", "").strip()
+        cache_dir = (Path(base) if base else (Path.home() / "AppData" / "Local")) / "QCLAnalyzer" / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir / f"{digest}.npz"
+    except Exception:
+        return None
+
+
+def _try_load_cached_signal(path: Path) -> Optional[LoadedSignal]:
+    """尝试从二进制 .npz 缓存秒开大 CSV 文件。"""
+    cache_path = _get_large_csv_cache_path(path)
+    if cache_path is None or not cache_path.is_file():
+        return None
+    try:
+        import json
+
+        with np.load(cache_path, allow_pickle=False) as z:
+            v_col = np.ascontiguousarray(z["data"], dtype=np.float64)
+            has_ch2 = bool(int(z["has_ch2"][0]))
+            ch2_col = np.ascontiguousarray(z["ch2"], dtype=np.float64) if has_ch2 else None
+            meta = json.loads(str(z["meta_json"][0]))
+        return LoadedSignal(
+            filepath=str(path),
+            data=v_col,
+            n_total=int(len(v_col)),
+            has_header=bool(meta.get("has_header", False)),
+            fs_detected=meta.get("fs_detected"),
+            sample_interval=meta.get("sample_interval"),
+            horizontal_scale=meta.get("horizontal_scale"),
+            time_window_s=meta.get("time_window_s"),
+            header_meta=dict(meta.get("header_meta") or {}),
+            channel_name=str(meta.get("channel_name", "CH1")),
+            ch2_data=ch2_col,
+            ch2_name=str(meta.get("ch2_name", "")),
+        )
+    except Exception:
+        return None
+
+
+def _save_cached_signal(path: Path, sig: LoadedSignal) -> None:
+    """将大 CSV 解析结果写入二进制缓存，供下次秒开（异常静默忽略）。"""
+    cache_path = _get_large_csv_cache_path(path)
+    if cache_path is None:
+        return
+    try:
+        import json
+
+        meta = {
+            "has_header": sig.has_header,
+            "fs_detected": sig.fs_detected,
+            "sample_interval": sig.sample_interval,
+            "horizontal_scale": sig.horizontal_scale,
+            "time_window_s": sig.time_window_s,
+            "header_meta": sig.header_meta,
+            "channel_name": sig.channel_name,
+            "ch2_name": sig.ch2_name,
+        }
+        tmp_path = cache_path.with_suffix(".tmp.npz")
+        kwargs = {
+            "data": sig.data,
+            "has_ch2": np.array([1 if sig.ch2_data is not None else 0], dtype=np.int8),
+            "meta_json": np.array([json.dumps(meta, ensure_ascii=False)]),
+        }
+        if sig.ch2_data is not None:
+            kwargs["ch2"] = sig.ch2_data
+        np.savez(tmp_path, **kwargs)
+        tmp_path.replace(cache_path)
+    except Exception:
+        pass
+
+
 def load_csv_signal(filepath: str) -> LoadedSignal:
-    """读取示波器带表头 CSV 或单列无表头 CSV。
+    """读取示波器带表头 CSV 或单列无表头 CSV（大文件自动启用二进制缓存秒开）。
 
     兼容：
     - Tektronix DPO3052 导出 CSV（含 Sample Interval / Record Length / Horizontal Scale / TIME,CH1）
@@ -124,6 +210,10 @@ def load_csv_signal(filepath: str) -> LoadedSignal:
     path = Path(filepath)
     if not path.is_file():
         raise FileNotFoundError(f"找不到数据文件: {filepath}")
+
+    cached = _try_load_cached_signal(path)
+    if cached is not None:
+        return cached
 
     header_meta: Dict[str, str] = {}
     data_start_line = 0
@@ -229,7 +319,7 @@ def load_csv_signal(filepath: str) -> LoadedSignal:
     if not seen_time_header and not header_meta:
         has_header = False
 
-    return LoadedSignal(
+    sig_loaded = LoadedSignal(
         filepath=str(path),
         data=v_col,
         n_total=n_total,
@@ -243,6 +333,8 @@ def load_csv_signal(filepath: str) -> LoadedSignal:
         ch2_data=ch2_col,
         ch2_name=ch2_name,
     )
+    _save_cached_signal(path, sig_loaded)
+    return sig_loaded
 
 
 def design_butter_sos(order: int, fc: float, fs: float, btype: str = "low") -> np.ndarray:
@@ -387,13 +479,42 @@ def sosfiltfilt_zero_phase(sos: np.ndarray, x: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(y_out)
 
 
+def decimate_minmax_for_plot(
+    x: np.ndarray,
+    y: np.ndarray,
+    max_pts: int = 120_000,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """绘图专用峰谷包络抽稀：保留每个分桶内的真实局部极值，12.5M~50M 点也能丝滑缩放且视觉无损。"""
+    n = len(y)
+    if n <= max_pts or n <= 4 or len(x) != n:
+        return x, y
+    n_bins = max(2, int(max_pts) // 2)
+    bin_size = n // n_bins
+    if bin_size <= 1:
+        return x, y
+    n_trim = n_bins * bin_size
+    y_mat = np.asarray(y[:n_trim], dtype=np.float64).reshape(n_bins, bin_size)
+    i_min = np.argmin(y_mat, axis=1)
+    i_max = np.argmax(y_mat, axis=1)
+    base = np.arange(n_bins, dtype=np.int64) * bin_size
+    idx1 = base + np.minimum(i_min, i_max)
+    idx2 = base + np.maximum(i_min, i_max)
+    idx = np.empty(n_bins * 2, dtype=np.int64)
+    idx[0::2] = idx1
+    idx[1::2] = idx2
+    return x[idx], y[idx]
+
+
 def compute_fft_single_sided(sig: np.ndarray, fs: float) -> Tuple[np.ndarray, np.ndarray]:
-    """计算去均值单边幅值谱（与 pic.m 逻辑一致）。"""
+    """计算去均值单边幅值谱（多线程 scipy.fft 加速，兼容 np.fft 兜底）。"""
     n = len(sig)
     if n == 0:
         return np.array([], dtype=np.float64), np.array([], dtype=np.float64)
-    y = sig - np.mean(sig)
-    y_fft = np.fft.rfft(y)
+    y = np.asarray(sig, dtype=np.float64) - float(np.mean(sig))
+    if _scipy_fft is not None and n >= 16384:
+        y_fft = _scipy_fft.rfft(y, workers=-1)
+    else:
+        y_fft = np.fft.rfft(y)
     p1 = np.abs(y_fft) / float(n)
     if n % 2 == 0:
         if len(p1) > 2:
@@ -643,21 +764,24 @@ def compute_instantaneous_freq(
 
 
 def analytic_signal_hilbert(x: np.ndarray) -> np.ndarray:
-    """基于 FFT 构造解析信号，与 MATLAB `hilbert(x)` 完全一致。"""
+    """基于多线程 FFT 构造解析信号，与 MATLAB `hilbert(x)` 完全一致。"""
     x_arr = np.asarray(x, dtype=np.float64)
     n = x_arr.shape[0]
     if n == 0:
         return np.array([], dtype=np.complex128)
-    xf = np.fft.fft(x_arr, n=n)
-    h = np.zeros(n, dtype=np.float64)
-    if n % 2 == 0:
-        h[0] = 1.0
-        h[n // 2] = 1.0
-        h[1 : n // 2] = 2.0
+    if _scipy_fft is not None and n >= 16384:
+        xf = _scipy_fft.fft(x_arr, n=n, workers=-1)
     else:
-        h[0] = 1.0
-        h[1 : (n + 1) // 2] = 2.0
-    return np.fft.ifft(xf * h)
+        xf = np.fft.fft(x_arr, n=n)
+    if n % 2 == 0:
+        xf[1 : n // 2] *= 2.0
+        xf[n // 2 + 1 :] = 0.0
+    else:
+        xf[1 : (n + 1) // 2] *= 2.0
+        xf[(n + 1) // 2 :] = 0.0
+    if _scipy_fft is not None and n >= 16384:
+        return _scipy_fft.ifft(xf, workers=-1)
+    return np.fft.ifft(xf)
 
 
 def compute_hilbert_phase(
@@ -1384,3 +1508,137 @@ def load_wms_2f_baseline_csv(filepath: str, default_fm: float = 5000.0) -> WMS2f
         y2f=y2f,
         v_slow_dec=v_slow,
     )
+
+
+def build_hf_sine_overlay_rigol_csv(
+    out_csv_path: str,
+    f_slow_hz: float,
+    f_sin_hz: float,
+    u_slow_period: Optional[np.ndarray] = None,
+    src_rigol_csv: Optional[str] = None,
+    u_min: float = 1.19,
+    u_max: float = 1.34,
+    sine_ratio: float = 0.13,
+    min_pts_per_sine: int = 20,
+) -> Dict[str, object]:
+    """生成叠加高频正弦的 RIGOL DG900 任意波 CSV（严格按安全区间 1.19~1.34 V 的 0.13 倍限幅）。
+
+    - 慢扫波形来源二选一：`src_rigol_csv`（已有任意波 CSV，保留原表头结构）或 `u_slow_period`（当前迭代波形）。
+    - 总电压范围严格等比缩放至 `[u_min, u_max]`（默认 `[1.19, 1.34] V`），输出居中 `y[V] ∈ [-0.075, +0.075] V`；
+    - `AFG` 面板设置：`Ampl = 0.150 Vpp`、`Offset = 1.265 V`、`Frequency = f_slow_hz`。
+    """
+    f_slow = float(f_slow_hz)
+    f_sin = float(f_sin_hz)
+    if f_slow <= 0 or f_sin <= 0:
+        raise ValueError("慢扫频率 f_slow 与正弦频率 f_sin 必须大于 0")
+    if f_sin <= f_slow:
+        raise ValueError(f"高频正弦频率 ({f_sin:g} Hz) 必须大于慢扫频率 ({f_slow:g} Hz)")
+
+    header_lines: list[str]
+    if src_rigol_csv:
+        p_src = Path(src_rigol_csv)
+        if not p_src.is_file():
+            raise FileNotFoundError(f"找不到源任意波 CSV: {src_rigol_csv}")
+        raw_lines = p_src.read_text(encoding="utf-8", errors="replace").splitlines()
+        data_idx = 0
+        for i, ln in enumerate(raw_lines[:40]):
+            low = ln.strip().lower()
+            if low.startswith("x,y"):
+                data_idx = i + 1
+                break
+            if ln.strip().startswith(",") or _is_float_row(ln.split(",")):
+                data_idx = i
+                break
+        header_lines = raw_lines[:data_idx]
+        df_src = pd.read_csv(p_src, skiprows=data_idx, header=None)
+        col_i = 1 if df_src.shape[1] >= 2 else 0
+        u_raw = pd.to_numeric(df_src.iloc[:, col_i], errors="coerce").dropna().to_numpy(dtype=np.float64)
+        if len(u_raw) < 16:
+            raise ValueError("源任意波 CSV 数据点数过少")
+    elif u_slow_period is not None:
+        u_raw = np.asarray(u_slow_period, dtype=np.float64)
+        if len(u_raw) < 16:
+            raise ValueError("慢扫周期波形点数过少")
+        header_lines = [
+            "RIGOL:DG2:CSV DATA FILE,",
+            "TYPE:Arb,",
+            f"AMP:{u_max - u_min:.2f} Vpp,",
+            "PERIOD:1.00E-3 S,",
+            f"DOTS:{len(u_raw)},",
+            "MODE:Normal,",
+            "AFG Frequency:5000.000000,",
+            "AWG N:0,",
+            "x,y[V]",
+        ]
+    else:
+        raise ValueError("请先在【非线性矫正】生成慢扫波形，或选择一个源 RIGOL CSV 文件")
+
+    # 确保每个正弦周期至少有 min_pts_per_sine 个采样点（自动上调 DOTS，上限 1,000,000）
+    n_sin_cyc = max(1, int(round(f_sin / f_slow)))
+    f_sin_actual = n_sin_cyc * f_slow
+    n_needed = int(n_sin_cyc * max(16, int(min_pts_per_sine)))
+    n_out = max(len(u_raw), n_needed)
+    n_out = min(n_out, 1_000_000)
+
+    # 重采样慢扫波形到 n_out 点并归一化到 [-1, +1]
+    if n_out != len(u_raw):
+        x_old = np.linspace(0.0, 1.0, len(u_raw), endpoint=False)
+        x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+        u_slow = np.interp(x_new, x_old, u_raw)
+    else:
+        u_slow = u_raw.copy()
+
+    u_ptp = float(np.ptp(u_slow))
+    if u_ptp <= 1e-12:
+        raise ValueError("源慢扫波形幅值为 0，无法归一化")
+    s_norm = 2.0 * (u_slow - float(np.min(u_slow))) / u_ptp - 1.0  # [-1, +1]
+
+    # 按 1.19~1.34 V（0.150 Vpp）的 0.13 倍叠加高频正弦并等比缩放严控在安全区间内
+    total_vpp = float(u_max - u_min)
+    half_total = 0.5 * total_vpp
+    offset_v = 0.5 * (u_max + u_min)
+    ratio = float(sine_ratio)
+    scale = 1.0 / (1.0 + ratio)
+
+    t_norm = np.linspace(0.0, 1.0, n_out, endpoint=False)
+    y_slow = (half_total * scale) * s_norm
+    y_sine = (half_total * ratio * scale) * np.sin(2.0 * np.pi * n_sin_cyc * t_norm)
+    y_out = np.clip(y_slow + y_sine, -half_total, half_total)
+
+    # 更新表头里的 DOTS 字段（其余字段保持原样）
+    new_header: list[str] = []
+    has_dots = False
+    for ln in header_lines:
+        if ln.strip().upper().startswith("DOTS:"):
+            new_header.append(f"DOTS:{n_out},")
+            has_dots = True
+        else:
+            new_header.append(ln)
+    if not has_dots and len(new_header) >= 2:
+        new_header.insert(1, f"DOTS:{n_out},")
+
+    out_path = Path(out_csv_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8", newline="\n") as fp:
+        for ln in new_header:
+            fp.write(ln + "\n")
+        for val in y_out:
+            fp.write(f",{val:.7f}\n")
+
+    sine_vpp_mv = total_vpp * ratio * scale * 1e3
+    slow_vpp_mv = total_vpp * scale * 1e3
+    return {
+        "out_path": str(out_path),
+        "n_dots": n_out,
+        "f_slow_hz": f_slow,
+        "f_sin_req_hz": f_sin,
+        "f_sin_actual_hz": f_sin_actual,
+        "n_sin_cycles": n_sin_cyc,
+        "amp_vpp": total_vpp,
+        "offset_v": offset_v,
+        "u_min": float(offset_v + y_out.min()),
+        "u_max": float(offset_v + y_out.max()),
+        "slow_vpp_mv": slow_vpp_mv,
+        "sine_vpp_mv": sine_vpp_mv,
+        "pts_per_sine": float(n_out) / float(n_sin_cyc),
+    }

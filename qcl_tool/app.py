@@ -44,6 +44,7 @@ from qcl_tool.signal_processing import (
     apply_zero_phase_butter,
     apply_zero_phase_notch,
     auto_separate_term_b_default,
+    build_hf_sine_overlay_rigol_csv,
     clamp_segment_indices,
     compute_fft_single_sided,
     compute_hilbert_phase,
@@ -51,6 +52,7 @@ from qcl_tool.signal_processing import (
     compute_instantaneous_freq,
     compute_raw_segment,
     compute_wms_2f_dispersion,
+    decimate_minmax_for_plot,
     find_top_spectrum_peaks,
     load_csv_signal,
     load_wms_2f_baseline_csv,
@@ -334,6 +336,10 @@ class QCLAnalyzerApp:
         self.var_nl_narb = tk.StringVar(value="5000")
         self.var_nl_afg_freq = tk.StringVar(value="50000")
         self.var_nl_stage = tk.StringVar(value="未分析")
+
+        # 高频正弦叠加导出参数（固定 1.19~1.34 V 安全区间的 0.13 倍，频率可自定义）
+        self.var_ovl_fslow = tk.StringVar(value="2.5")
+        self.var_ovl_fsin = tk.StringVar(value="5k")
 
         # 在线更新状态
         self.var_update_status = tk.StringVar(value=f"在线更新：就绪（官网：{WEBSITE_URL}）")
@@ -848,6 +854,32 @@ class QCLAnalyzerApp:
         ttk.Button(r4, text="导出 DG900 波形", style="Accent.TButton", command=self.export_nl_dg900).pack(
             side=tk.RIGHT
         )
+
+        # 第 5 行：高频正弦信号叠加（固定 1.19~1.34 V 安全区间 0.13 倍，频率自定义）
+        r5 = ttk.Frame(b5)
+        r5.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(
+            r5,
+            text="高频正弦叠加 (固定 1.19~1.34V · 0.13倍):",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            foreground="#0369A1",
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(r5, text="慢扫 f_slow:").pack(side=tk.LEFT)
+        ttk.Entry(r5, textvariable=self.var_ovl_fslow, width=6).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(r5, text="正弦 f_sin:").pack(side=tk.LEFT)
+        ttk.Entry(r5, textvariable=self.var_ovl_fsin, width=6).pack(side=tk.LEFT, padx=(2, 6))
+        ttk.Label(r5, text="(支持 k/M)", foreground="#6B7280").pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            r5,
+            text="用当前 u_n 叠加导出...",
+            style="Accent.TButton",
+            command=lambda: self.export_hf_sine_overlay(use_current_u=True),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(
+            r5,
+            text="选任意波 CSV 叠加导出...",
+            command=lambda: self.export_hf_sine_overlay(use_current_u=False),
+        ).pack(side=tk.LEFT)
         self._update_nl_algo_params()
 
         # ---- Tab 7: 说明（软件全场景使用指南 + 版本更新历史与在线更新） ----
@@ -1414,14 +1446,17 @@ class QCLAnalyzerApp:
         start_idx = int(self._safe_float(self.var_start_idx.get(), 1))
 
         ax1 = fig.add_subplot(2, 1, 1)
-        ax1.plot(t, seg, color="#c82423", linewidth=1.1)
+        tp, sp = decimate_minmax_for_plot(t, seg)
+        ax1.plot(tp, sp, color="#c82423", linewidth=1.1)
         ax1.set_title("原始时域波形")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        ax2.plot(f, p1, color="#c82423", linewidth=1.0)
+        m_f = f <= f_max
+        fp, p1p = decimate_minmax_for_plot(f[m_f], p1[m_f])
+        ax2.plot(fp, p1p, color="#c82423", linewidth=1.0)
         ax2.set_title("原始频谱")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")
@@ -1458,7 +1493,8 @@ class QCLAnalyzerApp:
         start_idx = int(self._safe_float(self.var_start_idx.get(), 1))
 
         ax1 = fig.add_subplot(2, 1, 1)
-        ax1.plot(res.t, res.signal, color="#0072BD", linewidth=1.2)
+        tp, sp = decimate_minmax_for_plot(res.t, res.signal)
+        ax1.plot(tp, sp, color="#0072BD", linewidth=1.2)
         if res.vpp is not None and res.vmax is not None and res.vmin is not None:
             ax1.axhline(res.vmax, linestyle="--", color="#D95319", linewidth=1.1)
             ax1.axhline(res.vmin, linestyle="--", color="#D95319", linewidth=1.1)
@@ -1483,7 +1519,9 @@ class QCLAnalyzerApp:
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        ax2.plot(res.f, res.p1, color="#0072BD", linewidth=1.0)
+        m_f = res.f <= f_max
+        fp, p1p = decimate_minmax_for_plot(res.f[m_f], res.p1[m_f])
+        ax2.plot(fp, p1p, color="#0072BD", linewidth=1.0)
         ax2.set_title(f"低通滤波后频谱，fc={fc_txt}")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")
@@ -1511,14 +1549,17 @@ class QCLAnalyzerApp:
         fc_txt = self._fmt_freq_short(res.fc)
 
         ax1 = fig.add_subplot(2, 1, 1)
-        ax1.plot(res.t, res.signal, color="#2E8B57", linewidth=1.1)
+        tp, sp = decimate_minmax_for_plot(res.t, res.signal)
+        ax1.plot(tp, sp, color="#2E8B57", linewidth=1.1)
         ax1.set_title(f"高通滤波后时域波形，fc={fc_txt}（{res.order} 阶）")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        ax2.plot(res.f, res.p1, color="#2E8B57", linewidth=1.0)
+        m_f = res.f <= f_max
+        fp, p1p = decimate_minmax_for_plot(res.f[m_f], res.p1[m_f])
+        ax2.plot(fp, p1p, color="#2E8B57", linewidth=1.0)
         ax2.set_title(f"高通滤波后频谱，fc={fc_txt}")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")
@@ -1548,14 +1589,17 @@ class QCLAnalyzerApp:
         band_txt = f"{self._fmt_freq_short(f_l)} ~ {self._fmt_freq_short(f_h)}"
 
         ax1 = fig.add_subplot(2, 1, 1)
-        ax1.plot(res.t, res.signal, color="#7C3AED", linewidth=1.1)
+        tp, sp = decimate_minmax_for_plot(res.t, res.signal)
+        ax1.plot(tp, sp, color="#7C3AED", linewidth=1.1)
         ax1.set_title(f"带通滤波后时域波形，{band_txt}（{res.order} 阶）")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        ax2.plot(res.f, res.p1, color="#7C3AED", linewidth=1.0)
+        m_f = res.f <= f_max
+        fp, p1p = decimate_minmax_for_plot(res.f[m_f], res.p1[m_f])
+        ax2.plot(fp, p1p, color="#7C3AED", linewidth=1.0)
         ax2.set_title(f"带通滤波后频谱，{band_txt}")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")
@@ -1996,6 +2040,88 @@ class QCLAnalyzerApp:
         )
         messagebox.showinfo("导出成功 & 安全提示", msg, parent=self.root)
 
+    def export_hf_sine_overlay(self, use_current_u: bool = True) -> None:
+        """按固定 1.19~1.34 V 安全区间的 0.13 倍叠加自定义频率高频正弦并导出 RIGOL DG900 CSV。"""
+        try:
+            f_slow = self._parse_freq_hz(self.var_ovl_fslow.get())
+            f_sin = self._parse_freq_hz(self.var_ovl_fsin.get())
+        except Exception as exc:
+            messagebox.showerror("频率参数错误", f"请检查慢扫/正弦频率输入：\n{exc}", parent=self.root)
+            return
+
+        src_csv: Optional[str] = None
+        u_period: Optional[np.ndarray] = None
+        if use_current_u:
+            if self.snapid_state is None:
+                messagebox.showinfo(
+                    "提示",
+                    "当前尚未在【非线性矫正】生成慢扫波形 u_n，\n"
+                    "请先运行预插值/迭代生成，或点击右侧【选任意波 CSV 叠加导出...】直接选用已有任意波文件。",
+                    parent=self.root,
+                )
+                return
+            u_period = self.snapid_state.u_period
+        else:
+            src_csv = filedialog.askopenfilename(
+                parent=self.root,
+                title="选择待叠加高频正弦的源 RIGOL 任意波 CSV（如 u_iter3.csv）",
+                initialdir=self._default_save_dir(),
+                filetypes=[("RIGOL 任意波 CSV (*.csv)", "*.csv"), ("所有文件", "*.*")],
+            )
+            if not src_csv:
+                return
+
+        def _fmt_tag(hz: float) -> str:
+            return self._fmt_freq_short(hz).lower().replace(".", "p")
+
+        default_name = f"arb_{_fmt_tag(f_slow)}_{_fmt_tag(f_sin)}_013x.csv"
+        save_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title=f"保存叠加正弦任意波 CSV（固定 1.19~1.34V · 0.13倍）",
+            initialdir=self._default_save_dir(),
+            initialfile=default_name,
+            defaultextension=".csv",
+            filetypes=[("RIGOL 任意波 CSV (*.csv)", "*.csv"), ("所有文件", "*.*")],
+        )
+        if not save_path:
+            return
+
+        try:
+            info = build_hf_sine_overlay_rigol_csv(
+                out_csv_path=save_path,
+                f_slow_hz=f_slow,
+                f_sin_hz=f_sin,
+                u_slow_period=u_period,
+                src_rigol_csv=src_csv,
+                u_min=1.19,
+                u_max=1.34,
+                sine_ratio=0.13,
+                min_pts_per_sine=20,
+            )
+        except Exception as exc:
+            messagebox.showerror("叠加导出失败", f"生成叠加高频正弦 CSV 失败：\n{exc}", parent=self.root)
+            return
+
+        msg = (
+            f"已成功生成叠加高频正弦任意波 CSV：\n"
+            f"• 文件：{info['out_path']}\n\n"
+            f"波形参数（严控 1.19 ~ 1.34 V 安全区间，固定 0.13 倍）：\n"
+            f"  总点数 DOTS   : {info['n_dots']:,}（每个正弦约 {info['pts_per_sine']:.1f} 点）\n"
+            f"  慢扫频率      : {info['f_slow_hz']:g} Hz（慢扫幅值 {info['slow_vpp_mv']:.2f} mVpp）\n"
+            f"  正弦频率      : {info['f_sin_actual_hz']:g} Hz（共 {info['n_sin_cycles']} 周期，正弦幅值 {info['sine_vpp_mv']:.2f} mVpp）\n\n"
+            f"DG900 面板设置核对：\n"
+            f"  频率 Frequency : {info['f_slow_hz']:g} Hz\n"
+            f"  幅度 Ampl      : {info['amp_vpp']:.3f} Vpp\n"
+            f"  偏置 Offset    : {info['offset_v']:.3f} Vdc\n"
+            f"  实际输出范围   : {info['u_min']:.4f} V ~ {info['u_max']:.4f} V（务必先接 CH2 核验再接 QCL）"
+        )
+        self.log(
+            f"✅ 已生成高频正弦叠加波形: {info['out_path']} | "
+            f"f_slow={info['f_slow_hz']:g}Hz + f_sin={info['f_sin_actual_hz']:g}Hz (0.13倍, "
+            f"DOTS={info['n_dots']:,}, 正弦={info['sine_vpp_mv']:.2f}mVpp, 总范围={info['u_min']:.4f}~{info['u_max']:.4f}V)"
+        )
+        messagebox.showinfo("叠加导出成功 & 安全提示", msg, parent=self.root)
+
     # ------------------------------------------------------------------
     # 干涉分离（分步滤波 + 改进 O(N) 相位/拍频提取）
     # ------------------------------------------------------------------
@@ -2062,10 +2188,18 @@ class QCLAnalyzerApp:
     def _sep_push_state(self) -> None:
         if self.sep_ext_signal is None:
             return
+        n_ext = len(self.sep_ext_signal)
+        # 根据点数动态限制撤销栈副本数，防止 12.5M~50M 大文件内存暴涨
+        if n_ext >= 10_000_000:
+            max_depth = 2
+        elif n_ext >= 3_000_000:
+            max_depth = 4
+        else:
+            max_depth = 15
         self.sep_stack.append(
             (self.sep_ext_signal.copy(), list(self.sep_history), list(self.sep_ops), self.sep_phase_res, self.sep_f_inst)
         )
-        if len(self.sep_stack) > 15:
+        while len(self.sep_stack) > max_depth:
             self.sep_stack.pop(0)
 
     def _reset_sep_pipeline(self, redraw: bool = True, keep_ops: bool = False) -> None:
@@ -2317,14 +2451,17 @@ class QCLAnalyzerApp:
         n_rows = 3 if self.sep_phase_res is not None and self.sep_f_inst is not None else 2
 
         ax1 = fig.add_subplot(n_rows, 1, 1)
-        ax1.plot(t, sig, color="#0284C7", linewidth=1.0)
+        tp, sp = decimate_minmax_for_plot(t, sig)
+        ax1.plot(tp, sp, color="#0284C7", linewidth=1.0)
         ax1.set_title(f"分离后时域波形 (RMS={np.std(sig)*1e3:.2f} mV, Vpp={np.ptp(sig)*1e3:.2f} mV)")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Voltage (V)")
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(n_rows, 1, 2)
-        ax2.plot(f, p1, color="#0284C7", linewidth=1.0)
+        m_f = f <= f_max
+        fp, p1p = decimate_minmax_for_plot(f[m_f], p1[m_f])
+        ax2.plot(fp, p1p, color="#0284C7", linewidth=1.0)
         ax2.set_title("分离后单边频谱")
         ax2.set_xlabel("Frequency (Hz)")
         ax2.set_ylabel("Amplitude (V)")

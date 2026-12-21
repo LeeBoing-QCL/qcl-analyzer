@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v2.1"
-APP_UPDATED_AT = "2026-12-17"
+APP_VERSION = "v2.2"
+APP_UPDATED_AT = "2026-12-21"
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,19 @@ class GuideSection:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v2.2",
+        date="2026-12-21",
+        category="核心新功能与加速",
+        title="新增【高频正弦叠加导出】（固定 1.19~1.34V · 0.13倍，频率自定义）与大文件（12.5M~50M）多线程加速防爆内存",
+        highlights=(
+            "在【非线性矫正】页新增【高频正弦叠加】快捷行：固定按安全区间 `1.19 ~ 1.34 V` 的 `0.13` 倍叠加正弦（严格等比限幅 `±0.075 V`），用户可自由填写慢扫频率 `f_slow` 与高频正弦频率 `f_sin`（支持 `k/M` 简写），支持基于当前 `u_n` 或直接选择已有 RIGOL 任意波 CSV 一键生成导出。",
+            "全面升级 FFT / Hilbert 核心为 `scipy.fft(..., workers=-1)` 多线程并行加速，大幅缩短千万点级数据计算耗时。",
+            "新增大文件（`>= 80 MB`）自动二进制 `.npz` 缓存（存于 `%LOCALAPPDATA%\\QCLAnalyzer\\cache`，不污染数据目录），第二次打开超大 CSV 即可秒开。",
+            "全界面绘图引入峰谷包络自动抽稀（底层计算与导出仍保留 100% 全量高精度），并按点数动态限制【干涉分离】撤销栈副本上限，确保 `12.5M ~ 50M` 点大文件流畅运行不爆内存。",
+        ),
+        modules=("qcl_tool/signal_processing.py", "qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v2.1",
         date="2026-12-17",
