@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QCL 干涉与光谱信号分析工具 v2.2.1 | 官方网站</title>
+  <title>QCL 干涉与光谱信号分析工具 v2.3 | 官方网站</title>
   <style>
     :root {
       --bg: #f4f7fb;
@@ -260,8 +260,8 @@
   <header class="hero">
     <div class="container">
       <div class="hero-top">
-        <span class="pill">当前版本：v2.2.1</span>
-        <span class="pill">更新日期：2026-12-21</span>
+        <span class="pill">当前版本：v2.3</span>
+        <span class="pill">更新日期：2026-12-22</span>
         <span class="pill">底座要求：v1.0</span>
         <span class="pill">Windows 64-bit 绿色单文件</span>
       </div>
@@ -274,8 +274,8 @@
         <a class="btn btn-primary" href="https://github.com/LeeBoing-QCL/qcl-analyzer/releases/latest" target="_blank" rel="noopener">
           下载最新版底座安装包 (.exe)
         </a>
-        <a class="btn btn-secondary" href="updates/qcl_tool_v2.2.1.zip">
-          下载 v2.2.1 热更新包 (141.8 KB)
+        <a class="btn btn-secondary" href="updates/qcl_tool_v2.3.zip">
+          下载 v2.3 热更新包 (144.6 KB)
         </a>
         <a class="btn btn-secondary" href="manifest.json" target="_blank" rel="noopener">
           查看版本清单 (manifest.json)
@@ -285,7 +285,7 @@
         </a>
       </div>
       <div class="meta-strip">
-        在线热更新校验 SHA-256：<code>db836d8cf6beedcd8e6cffe95f2aa4c381b0dd2e2aef9d56f93d553049b58a68</code> &nbsp;|&nbsp; 共发布 <strong>32</strong> 个历史版本
+        在线热更新校验 SHA-256：<code>bcbc432bc66f7be17d6c089ed1fd959b85c2fa44bb21d4c7bc7368ada2219876</code> &nbsp;|&nbsp; 共发布 <strong>33</strong> 个历史版本
       </div>
     </div>
   </header>
@@ -334,16 +334,33 @@
 
     <section>
       <div class="changelog-bar">
-        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v2.2.1）</h2>
+        <h2 class="section-title" style="margin:0;">版本更新说明（v1.0 ~ v2.3）</h2>
         <input id="verFilter" class="search-input" type="search" placeholder="筛选版本号或关键词（如 v1.13、DG900）..." />
       </div>
       <div id="releaseList">
-        <article class="release-card is-latest" data-version="v2.2.1">
+        <article class="release-card is-latest" data-version="v2.3">
           <div class="release-head">
             <div class="release-title-wrap">
-              <span class="badge latest">v2.2.1</span>
-              <span class="cat">界面排版优化</span>
+              <span class="badge latest">v2.3</span>
+              <span class="cat">大文件兼容与加速</span>
               <span class="tag-latest">当前最新版</span>
+              <h3>兼容冒号表头示波器 CSV（如 UNI-T MSO1254HD），升级无损 .npy mmap 异步缓存与频谱零拷贝加速</h3>
+            </div>
+            <time class="release-date">2026-12-22</time>
+          </div>
+          <ul class="release-notes">
+            <li>新增冒号分隔 key:value 示波器表头兼容（自动识别 `Sampling Rate`、`Time Base`、`Amplitude`、`Data points`、`Channel` 及 SI 单位前缀，如 `12.5MSa/s`），并修复 UTF-8 BOM 导致的首行键名异常；完整保留泰克 DPO3052 与无表头 CSV 兼容。</li>
+            <li>大文件（`&gt;= 80 MB`）首次读取改为分块流式解析（100% 保留全部数据点与 `float64` 精度，无重采样/降采样丢失）；底层缓存升级为无压缩 `.npy`（`mmap_mode=&#x27;r&#x27;` 秒开），并改为后台线程异步原子写入（`atexit` 退出兜底），50M 点二次打开仅约 `10 ms`。</li>
+            <li>将全部频谱 `f &lt;= f_max` 布尔掩码拷贝与峰位查找升级为 `O(log N)` 的 `np.searchsorted` 零拷贝切片，并避免绘图抽稀时的冗余 `float64` 全量复制，显著提升千万点级切换与重绘响应速度。</li>
+          </ul>
+          <div class="release-modules">涉及模块：<code>qcl_tool/signal_processing.py, qcl_tool/app.py, qcl_tool/changelog.py</code></div>
+        </article>
+        <article class="release-card" data-version="v2.2.1">
+          <div class="release-head">
+            <div class="release-title-wrap">
+              <span class="badge">v2.2.1</span>
+              <span class="cat">界面排版优化</span>
+              
               <h3>精简【干涉分离】【2f解调】【非线性矫正】工具栏文案并优化多行排版，彻底消除按钮省略号与右侧挤压</h3>
             </div>
             <time class="release-date">2026-12-21</time>
