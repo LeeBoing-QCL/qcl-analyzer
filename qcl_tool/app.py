@@ -1456,8 +1456,8 @@ class QCLAnalyzerApp:
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        m_f = f <= f_max
-        fp, p1p = decimate_minmax_for_plot(f[m_f], p1[m_f])
+        i_end = int(np.searchsorted(f, f_max, side="right"))
+        fp, p1p = decimate_minmax_for_plot(f[:i_end], p1[:i_end])
         ax2.plot(fp, p1p, color="#c82423", linewidth=1.0)
         ax2.set_title("原始频谱")
         ax2.set_xlabel("Frequency (Hz)")
@@ -1521,8 +1521,8 @@ class QCLAnalyzerApp:
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        m_f = res.f <= f_max
-        fp, p1p = decimate_minmax_for_plot(res.f[m_f], res.p1[m_f])
+        i_end = int(np.searchsorted(res.f, f_max, side="right"))
+        fp, p1p = decimate_minmax_for_plot(res.f[:i_end], res.p1[:i_end])
         ax2.plot(fp, p1p, color="#0072BD", linewidth=1.0)
         ax2.set_title(f"低通滤波后频谱，fc={fc_txt}")
         ax2.set_xlabel("Frequency (Hz)")
@@ -1559,8 +1559,8 @@ class QCLAnalyzerApp:
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        m_f = res.f <= f_max
-        fp, p1p = decimate_minmax_for_plot(res.f[m_f], res.p1[m_f])
+        i_end = int(np.searchsorted(res.f, f_max, side="right"))
+        fp, p1p = decimate_minmax_for_plot(res.f[:i_end], res.p1[:i_end])
         ax2.plot(fp, p1p, color="#2E8B57", linewidth=1.0)
         ax2.set_title(f"高通滤波后频谱，fc={fc_txt}")
         ax2.set_xlabel("Frequency (Hz)")
@@ -1599,8 +1599,8 @@ class QCLAnalyzerApp:
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(2, 1, 2)
-        m_f = res.f <= f_max
-        fp, p1p = decimate_minmax_for_plot(res.f[m_f], res.p1[m_f])
+        i_end = int(np.searchsorted(res.f, f_max, side="right"))
+        fp, p1p = decimate_minmax_for_plot(res.f[:i_end], res.p1[:i_end])
         ax2.plot(fp, p1p, color="#7C3AED", linewidth=1.0)
         ax2.set_title(f"带通滤波后频谱，{band_txt}")
         ax2.set_xlabel("Frequency (Hz)")
@@ -2461,8 +2461,8 @@ class QCLAnalyzerApp:
         ax1.grid(True, alpha=0.35)
 
         ax2 = fig.add_subplot(n_rows, 1, 2)
-        m_f = f <= f_max
-        fp, p1p = decimate_minmax_for_plot(f[m_f], p1[m_f])
+        i_end = int(np.searchsorted(f, f_max, side="right"))
+        fp, p1p = decimate_minmax_for_plot(f[:i_end], p1[:i_end])
         ax2.plot(fp, p1p, color="#0284C7", linewidth=1.0)
         ax2.set_title("分离后单边频谱")
         ax2.set_xlabel("Frequency (Hz)")

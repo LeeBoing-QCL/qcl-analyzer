@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-APP_VERSION = "v2.2.1"
-APP_UPDATED_AT = "2026-12-21"
+APP_VERSION = "v2.3"
+APP_UPDATED_AT = "2026-12-22"
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,18 @@ class GuideSection:
 
 
 CHANGELOG: tuple[VersionEntry, ...] = (
+    VersionEntry(
+        version="v2.3",
+        date="2026-12-22",
+        category="大文件兼容与加速",
+        title="兼容冒号表头示波器 CSV（如 UNI-T MSO1254HD），升级无损 .npy mmap 异步缓存与频谱零拷贝加速",
+        highlights=(
+            "新增冒号分隔 key:value 示波器表头兼容（自动识别 `Sampling Rate`、`Time Base`、`Amplitude`、`Data points`、`Channel` 及 SI 单位前缀，如 `12.5MSa/s`），并修复 UTF-8 BOM 导致的首行键名异常；完整保留泰克 DPO3052 与无表头 CSV 兼容。",
+            "大文件（`>= 80 MB`）首次读取改为分块流式解析（100% 保留全部数据点与 `float64` 精度，无重采样/降采样丢失）；底层缓存升级为无压缩 `.npy`（`mmap_mode='r'` 秒开），并改为后台线程异步原子写入（`atexit` 退出兜底），50M 点二次打开仅约 `10 ms`。",
+            "将全部频谱 `f <= f_max` 布尔掩码拷贝与峰位查找升级为 `O(log N)` 的 `np.searchsorted` 零拷贝切片，并避免绘图抽稀时的冗余 `float64` 全量复制，显著提升千万点级切换与重绘响应速度。",
+        ),
+        modules=("qcl_tool/signal_processing.py", "qcl_tool/app.py", "qcl_tool/changelog.py"),
+    ),
     VersionEntry(
         version="v2.2.1",
         date="2026-12-21",

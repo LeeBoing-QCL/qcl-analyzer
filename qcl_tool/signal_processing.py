@@ -11,10 +11,14 @@
 
 from __future__ import annotations
 
+import atexit
 from dataclasses import dataclass, field
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
+import threading
 from typing import Dict, Optional, Tuple
 
 import numpy as np
@@ -120,8 +124,40 @@ def _try_parse_float(value: str) -> Optional[float]:
         return None
 
 
-def _get_large_csv_cache_path(path: Path) -> Optional[Path]:
-    """为大文件（>= 80 MB）返回 %LOCALAPPDATA%\\QCLAnalyzer\\cache 下的二进制缓存路径。"""
+_SI_PREFIXES: Dict[str, float] = {
+    "p": 1e-12,
+    "n": 1e-9,
+    "u": 1e-6,
+    "µ": 1e-6,
+    "μ": 1e-6,
+    "m": 1e-3,
+    "": 1.0,
+    "k": 1e3,
+    "K": 1e3,
+    "M": 1e6,
+    "G": 1e9,
+    "T": 1e12,
+}
+
+
+def _parse_value_with_unit(text: str) -> Optional[float]:
+    """解析带 SI 前缀单位的数值，如 '12.5MSa/s'、'500ms'、'200mV'、'-2e12ps'。"""
+    s = text.strip().rstrip(",").strip()
+    if not s:
+        return None
+    m = re.match(
+        r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([pnuµμmkKMGT]?)(?:Sa/s|S/s|Hz|s|V|pts)?$",
+        s,
+    )
+    if not m:
+        return _try_parse_float(s)
+    val = float(m.group(1))
+    prefix = m.group(2)
+    return val * _SI_PREFIXES.get(prefix, 1.0)
+
+
+def _get_large_csv_cache_base(path: Path) -> Optional[Path]:
+    """为大文件（>= 80 MB）返回 %LOCALAPPDATA%\\QCLAnalyzer\\cache 下的无扩展名缓存前缀。"""
     try:
         st = path.stat()
         if st.st_size < 80 * 1024 * 1024:
@@ -131,20 +167,57 @@ def _get_large_csv_cache_path(path: Path) -> Optional[Path]:
         base = os.environ.get("LOCALAPPDATA", "").strip()
         cache_dir = (Path(base) if base else (Path.home() / "AppData" / "Local")) / "QCLAnalyzer" / "cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
-        return cache_dir / f"{digest}.npz"
+        return cache_dir / digest
     except Exception:
         return None
 
 
+def _get_large_csv_cache_path(path: Path) -> Optional[Path]:
+    """兼容旧调用：返回旧版 .npz 缓存路径。"""
+    base = _get_large_csv_cache_base(path)
+    return base.with_suffix(".npz") if base is not None else None
+
+
 def _try_load_cached_signal(path: Path) -> Optional[LoadedSignal]:
-    """尝试从二进制 .npz 缓存秒开大 CSV 文件。"""
-    cache_path = _get_large_csv_cache_path(path)
-    if cache_path is None or not cache_path.is_file():
+    """优先从无压缩 .npy（mmap 秒开、零解压、float64 无损）或旧版 .npz 缓存加载大 CSV。"""
+    cache_base = _get_large_csv_cache_base(path)
+    if cache_base is None:
+        return None
+
+    meta_path = cache_base.with_suffix(".meta.json")
+    npy_data_path = cache_base.with_suffix(".data.npy")
+    npy_ch2_path = cache_base.with_suffix(".ch2.npy")
+    if meta_path.is_file() and npy_data_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            v_col = np.load(npy_data_path, mmap_mode="r", allow_pickle=False)
+            ch2_col = (
+                np.load(npy_ch2_path, mmap_mode="r", allow_pickle=False)
+                if meta.get("has_ch2") and npy_ch2_path.is_file()
+                else None
+            )
+            return LoadedSignal(
+                filepath=str(path),
+                data=v_col,
+                n_total=int(len(v_col)),
+                has_header=bool(meta.get("has_header", False)),
+                fs_detected=meta.get("fs_detected"),
+                sample_interval=meta.get("sample_interval"),
+                horizontal_scale=meta.get("horizontal_scale"),
+                time_window_s=meta.get("time_window_s"),
+                header_meta=dict(meta.get("header_meta") or {}),
+                channel_name=str(meta.get("channel_name", "CH1")),
+                ch2_data=ch2_col,
+                ch2_name=str(meta.get("ch2_name", "")),
+            )
+        except Exception:
+            pass
+
+    npz_path = cache_base.with_suffix(".npz")
+    if not npz_path.is_file():
         return None
     try:
-        import json
-
-        with np.load(cache_path, allow_pickle=False) as z:
+        with np.load(npz_path, allow_pickle=False) as z:
             v_col = np.ascontiguousarray(z["data"], dtype=np.float64)
             has_ch2 = bool(int(z["has_ch2"][0]))
             ch2_col = np.ascontiguousarray(z["ch2"], dtype=np.float64) if has_ch2 else None
@@ -167,43 +240,98 @@ def _try_load_cached_signal(path: Path) -> Optional[LoadedSignal]:
         return None
 
 
-def _save_cached_signal(path: Path, sig: LoadedSignal) -> None:
-    """将大 CSV 解析结果写入二进制缓存，供下次秒开（异常静默忽略）。"""
-    cache_path = _get_large_csv_cache_path(path)
-    if cache_path is None:
-        return
-    try:
-        import json
+_CACHE_LOCK = threading.Lock()
+_CACHE_INFLIGHT: set[Path] = set()
+_CACHE_THREADS: list[threading.Thread] = []
 
-        meta = {
-            "has_header": sig.has_header,
-            "fs_detected": sig.fs_detected,
-            "sample_interval": sig.sample_interval,
-            "horizontal_scale": sig.horizontal_scale,
-            "time_window_s": sig.time_window_s,
-            "header_meta": sig.header_meta,
-            "channel_name": sig.channel_name,
-            "ch2_name": sig.ch2_name,
-        }
-        tmp_path = cache_path.with_suffix(".tmp.npz")
-        kwargs = {
-            "data": sig.data,
-            "has_ch2": np.array([1 if sig.ch2_data is not None else 0], dtype=np.int8),
-            "meta_json": np.array([json.dumps(meta, ensure_ascii=False)]),
-        }
-        if sig.ch2_data is not None:
-            kwargs["ch2"] = sig.ch2_data
-        np.savez(tmp_path, **kwargs)
-        tmp_path.replace(cache_path)
+
+def _write_cache_files(
+    cache_base: Path,
+    data: np.ndarray,
+    ch2_data: Optional[np.ndarray],
+    meta: Dict[str, object],
+) -> None:
+    """后台线程实际写入无压缩 .npy + .meta.json 缓存文件（原子替换）。"""
+    try:
+        meta_path = cache_base.with_suffix(".meta.json")
+        npy_data_path = cache_base.with_suffix(".data.npy")
+        npy_ch2_path = cache_base.with_suffix(".ch2.npy")
+
+        tmp_data = cache_base.with_suffix(".data.tmp.npy")
+        np.save(tmp_data, np.ascontiguousarray(data, dtype=np.float64), allow_pickle=False)
+        tmp_data.replace(npy_data_path)
+
+        if ch2_data is not None:
+            tmp_ch2 = cache_base.with_suffix(".ch2.tmp.npy")
+            np.save(tmp_ch2, np.ascontiguousarray(ch2_data, dtype=np.float64), allow_pickle=False)
+            tmp_ch2.replace(npy_ch2_path)
+
+        tmp_meta = cache_base.with_suffix(".meta.tmp.json")
+        tmp_meta.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        tmp_meta.replace(meta_path)
     except Exception:
         pass
+    finally:
+        with _CACHE_LOCK:
+            _CACHE_INFLIGHT.discard(cache_base)
+            _CACHE_THREADS[:] = [t for t in _CACHE_THREADS if t.is_alive()]
+
+
+def wait_for_pending_cache_writes(timeout: Optional[float] = None) -> None:
+    """等待所有后台异步缓存写入线程完成（供退出前或测试验证使用）。"""
+    with _CACHE_LOCK:
+        pending = list(_CACHE_THREADS)
+    for t in pending:
+        t.join(timeout=timeout)
+
+
+atexit.register(lambda: wait_for_pending_cache_writes(timeout=30.0))
+
+
+def _save_cached_signal(path: Path, sig: LoadedSignal, *, async_write: bool = True) -> None:
+    """将大 CSV 解析结果写入无压缩 .npy（float64 无损）+ .meta.json，默认后台异步不阻塞界面。"""
+    cache_base = _get_large_csv_cache_base(path)
+    if cache_base is None:
+        return
+
+    meta: Dict[str, object] = {
+        "has_header": sig.has_header,
+        "has_ch2": sig.ch2_data is not None,
+        "fs_detected": sig.fs_detected,
+        "sample_interval": sig.sample_interval,
+        "horizontal_scale": sig.horizontal_scale,
+        "time_window_s": sig.time_window_s,
+        "header_meta": dict(sig.header_meta),
+        "channel_name": sig.channel_name,
+        "ch2_name": sig.ch2_name,
+    }
+
+    with _CACHE_LOCK:
+        if cache_base in _CACHE_INFLIGHT:
+            return
+        _CACHE_INFLIGHT.add(cache_base)
+
+    if not async_write:
+        _write_cache_files(cache_base, sig.data, sig.ch2_data, meta)
+        return
+
+    worker = threading.Thread(
+        target=_write_cache_files,
+        args=(cache_base, sig.data, sig.ch2_data, meta),
+        name=f"qcl-cache-{cache_base.name}",
+        daemon=False,
+    )
+    with _CACHE_LOCK:
+        _CACHE_THREADS.append(worker)
+    worker.start()
 
 
 def load_csv_signal(filepath: str) -> LoadedSignal:
-    """读取示波器带表头 CSV 或单列无表头 CSV（大文件自动启用二进制缓存秒开）。
+    """读取示波器带表头 CSV 或单列无表头 CSV（大文件自动启用无压缩 .npy mmap 缓存秒开）。
 
     兼容：
     - Tektronix DPO3052 导出 CSV（含 Sample Interval / Record Length / Horizontal Scale / TIME,CH1）
+    - 冒号分隔 key:value 表头示波器 CSV（如 Sampling Rate:12.5MSa/s, / Data points:50000000, / Channel:1,）
     - pic.m 使用的单列无表头数据 CSV（如 `仅数据/*.csv`）
     - 通用两列（时间, 电压）无表头 CSV
     """
@@ -221,8 +349,9 @@ def load_csv_signal(filepath: str) -> LoadedSignal:
     channel_name = "CH1"
     ch2_name = ""
     seen_time_header = False
+    seen_colon_header = False
 
-    with path.open("r", encoding="utf-8", errors="replace") as fp:
+    with path.open("r", encoding="utf-8-sig", errors="replace") as fp:
         for idx in range(80):
             raw_line = fp.readline()
             if not raw_line:
@@ -248,7 +377,19 @@ def load_csv_signal(filepath: str) -> LoadedSignal:
                 data_start_line = idx
                 break
 
-            # 记录关键表头字段（过滤多通道导出行尾多余逗号）
+            # 兼容冒号分隔 key:value 表头（如 "Sampling Rate:12.5MSa/s,"）
+            if ":" in line and (len(parts) == 1 or (len(parts) == 2 and parts[1] == "")):
+                k_raw, v_raw = line.split(":", 1)
+                key = k_raw.strip()
+                val = v_raw.strip().rstrip(",").strip()
+                if key:
+                    has_header = True
+                    seen_colon_header = True
+                    if val != "":
+                        header_meta[key] = val
+                    continue
+
+            # 记录 Tektronix 逗号分隔表头字段（过滤多通道导出行尾多余逗号）
             has_header = True
             if len(parts) >= 2 and parts[0]:
                 key = parts[0]
@@ -256,14 +397,14 @@ def load_csv_signal(filepath: str) -> LoadedSignal:
                 if non_empty:
                     header_meta[key] = ",".join(non_empty)
 
-    df = pd.read_csv(
-        path,
-        skiprows=data_start_line,
-        header=None,
-        engine="c",
-    )
-    if df.empty:
-        raise ValueError(f"文件中没有读取到数值数据: {filepath}")
+    # 识别冒号表头中的通道号
+    if seen_colon_header and "Channel" in header_meta:
+        ch_raw = header_meta["Channel"].strip()
+        channel_name = ch_raw if ch_raw.upper().startswith("CH") else f"CH{ch_raw}"
+
+    # 大文件优先使用分块流式读取（低峰值内存，100% 保留全部数据点）
+    file_size = path.stat().st_size
+    is_large = file_size >= 80 * 1024 * 1024
 
     def _to_clean_float_array(series: pd.Series) -> np.ndarray:
         s = pd.to_numeric(series, errors="coerce")
@@ -271,52 +412,130 @@ def load_csv_signal(filepath: str) -> LoadedSignal:
             s = s.interpolate(method="linear", limit_direction="both").fillna(0.0)
         return s.to_numpy(dtype=np.float64, copy=True)
 
-    # 提取通道数据（支持单列、两列 TIME+CH1、三列 TIME+CH1+CH2）
-    ch2_col = None
-    if df.shape[1] >= 3:
-        t_col = _to_clean_float_array(df.iloc[:, 0])
-        v_col = _to_clean_float_array(df.iloc[:, 1])
-        ch2_col = _to_clean_float_array(df.iloc[:, 2])
-        if not ch2_name:
-            ch2_name = "CH2"
-    elif df.shape[1] == 2:
-        t_col = _to_clean_float_array(df.iloc[:, 0])
-        v_col = _to_clean_float_array(df.iloc[:, 1])
+    t_col: Optional[np.ndarray] = None
+    ch2_col: Optional[np.ndarray] = None
+
+    if is_large:
+        # 先探查首行数据列数
+        sample_df = pd.read_csv(path, skiprows=data_start_line, header=None, nrows=5, engine="c")
+        if sample_df.empty:
+            raise ValueError(f"文件中没有读取到数值数据: {filepath}")
+        n_cols = int(sample_df.shape[1])
+
+        if n_cols == 1:
+            chunks: list[np.ndarray] = []
+            for chunk in pd.read_csv(
+                path,
+                skiprows=data_start_line,
+                header=None,
+                usecols=[0],
+                dtype=np.float64,
+                engine="c",
+                chunksize=2_000_000,
+                na_filter=False,
+            ):
+                chunks.append(chunk.iloc[:, 0].to_numpy(dtype=np.float64, copy=True))
+            if not chunks:
+                raise ValueError(f"文件中没有读取到数值数据: {filepath}")
+            v_col = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+            chunks.clear()
+        else:
+            df = pd.read_csv(path, skiprows=data_start_line, header=None, engine="c")
+            if df.empty:
+                raise ValueError(f"文件中没有读取到数值数据: {filepath}")
+            if df.shape[1] >= 3:
+                t_col = _to_clean_float_array(df.iloc[:, 0])
+                v_col = _to_clean_float_array(df.iloc[:, 1])
+                ch2_col = _to_clean_float_array(df.iloc[:, 2])
+                if not ch2_name:
+                    ch2_name = "CH2"
+            else:
+                t_col = _to_clean_float_array(df.iloc[:, 0])
+                v_col = _to_clean_float_array(df.iloc[:, 1])
     else:
-        t_col = None
-        v_col = _to_clean_float_array(df.iloc[:, 0])
+        df = pd.read_csv(
+            path,
+            skiprows=data_start_line,
+            header=None,
+            engine="c",
+        )
+        if df.empty:
+            raise ValueError(f"文件中没有读取到数值数据: {filepath}")
+
+        # 提取通道数据（支持单列、两列 TIME+CH1、三列 TIME+CH1+CH2）
+        if df.shape[1] >= 3:
+            t_col = _to_clean_float_array(df.iloc[:, 0])
+            v_col = _to_clean_float_array(df.iloc[:, 1])
+            ch2_col = _to_clean_float_array(df.iloc[:, 2])
+            if not ch2_name:
+                ch2_name = "CH2"
+        elif df.shape[1] == 2:
+            t_col = _to_clean_float_array(df.iloc[:, 0])
+            v_col = _to_clean_float_array(df.iloc[:, 1])
+        else:
+            t_col = None
+            v_col = _to_clean_float_array(df.iloc[:, 0])
 
     n_total = int(v_col.shape[0])
 
-    # 解析采样间隔与采样率
+    # 解析采样间隔与采样率（兼容 Sample Interval、Sampling Rate、时间列差分）
     sample_interval = None
+    fs_detected = None
+
     if "Sample Interval" in header_meta:
         sample_interval = _try_parse_float(header_meta["Sample Interval"])
+
+    if sample_interval is None:
+        for rate_key in ("Sampling Rate", "Sample Rate", "Sampling rate"):
+            if rate_key in header_meta:
+                rate_hz = _parse_value_with_unit(header_meta[rate_key])
+                if rate_hz and rate_hz > 0:
+                    fs_detected = float(f"{rate_hz:.12g}")
+                    sample_interval = 1.0 / fs_detected
+                    break
 
     if sample_interval is None and t_col is not None and len(t_col) >= 2:
         dt = float(t_col[1] - t_col[0])
         if dt > 0:
             sample_interval = dt
 
-    if sample_interval and sample_interval > 0:
+    if fs_detected is None and sample_interval and sample_interval > 0:
         fs_raw = 1.0 / sample_interval
         fs_detected = float(f"{fs_raw:.12g}")
-    else:
-        fs_detected = None
 
     horizontal_scale = None
     if "Horizontal Scale" in header_meta:
         horizontal_scale = _try_parse_float(header_meta["Horizontal Scale"])
+    elif "Time Base" in header_meta:
+        horizontal_scale = _parse_value_with_unit(header_meta["Time Base"])
 
-    # 时间窗口：优先使用 n_total * sample_interval，其次回退 Horizontal Scale * 10
+    # 为冒号表头补充统一展示键（不影响原字段）
+    if seen_colon_header:
+        if "Horizontal Scale" not in header_meta and horizontal_scale is not None:
+            header_meta["Horizontal Scale"] = f"{horizontal_scale:g}"
+            header_meta.setdefault("Horizontal Units", "s")
+        if "Vertical Scale" not in header_meta and "Amplitude" in header_meta:
+            amp_val = _parse_value_with_unit(header_meta["Amplitude"])
+            if amp_val is not None:
+                header_meta["Vertical Scale"] = f"{amp_val:g}"
+                header_meta.setdefault("Vertical Units", header_meta.get("Data Unit", "V"))
+        if "Vertical Offset" not in header_meta and "Amplitude bias" in header_meta:
+            bias_val = _parse_value_with_unit(header_meta["Amplitude bias"])
+            if bias_val is not None:
+                header_meta["Vertical Offset"] = f"{bias_val:g}"
+        if "Model" not in header_meta and "Data points" in header_meta:
+            header_meta["Model"] = f"冒号表头示波器 ({header_meta['Data points']} pts)"
+
+    # 时间窗口：优先使用 n_total * sample_interval，其次回退 Horizontal Scale * xGrid/10
     time_window_s = None
     if sample_interval and sample_interval > 0:
         time_window_s = n_total * sample_interval
     elif horizontal_scale and horizontal_scale > 0:
-        time_window_s = horizontal_scale * 10.0
+        x_grid = _try_parse_float(header_meta.get("xGrid", "10")) or 10.0
+        time_window_s = horizontal_scale * x_grid
 
-    # 如果不是 Tektronix 表头但检测到两列数值，仍标记无示波器表头
-    if not seen_time_header and not header_meta:
+    # 如果不是示波器表头但检测到两列数值，仍标记无示波器表头
+    if not seen_time_header and not seen_colon_header and not header_meta:
         has_header = False
 
     sig_loaded = LoadedSignal(
@@ -493,7 +712,8 @@ def decimate_minmax_for_plot(
     if bin_size <= 1:
         return x, y
     n_trim = n_bins * bin_size
-    y_mat = np.asarray(y[:n_trim], dtype=np.float64).reshape(n_bins, bin_size)
+    y_arr = y[:n_trim] if isinstance(y, np.ndarray) and np.issubdtype(y.dtype, np.floating) else np.asarray(y[:n_trim], dtype=np.float64)
+    y_mat = y_arr.reshape(n_bins, bin_size)
     i_min = np.argmin(y_mat, axis=1)
     i_max = np.argmax(y_mat, axis=1)
     base = np.arange(n_bins, dtype=np.int64) * bin_size
@@ -537,13 +757,12 @@ def find_top_spectrum_peaks(
     if len(f) < 3 or len(p1) < 3 or top_k <= 0:
         return []
 
-    mask = f > 0.0
-    if f_max is not None:
-        mask = mask & (f <= float(f_max))
-    f_sub = f[mask]
-    y_sub = p1[mask]
-    if len(y_sub) < 3:
+    i_start = int(np.searchsorted(f, 0.0, side="right"))
+    i_end = int(np.searchsorted(f, float(f_max), side="right")) if f_max is not None else len(f)
+    if i_end - i_start < 3:
         return []
+    f_sub = f[i_start:i_end]
+    y_sub = p1[i_start:i_end]
 
     # 严格局部极大值
     is_peak = (
